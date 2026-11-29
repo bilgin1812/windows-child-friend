@@ -1,10 +1,11 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 
 namespace TimeKeeper.Platform.Windows;
 
 // P/Invoke pour wtsapi32.dll et advapi32.dll (AD-15, AD-16).
-// Utilisé exclusivement par le Service (Session 0).
+// Utilise exclusivement par le Service (Session 0).
 internal static class WtsInterop
 {
     public const int WTS_CURRENT_SERVER_HANDLE = 0;
@@ -21,6 +22,28 @@ internal static class WtsInterop
         WTS_SESSION_UNLOCK = 0x8,
     }
 
+    public enum WTS_CONNECTSTATE_CLASS
+    {
+        WTSActive = 0,
+        WTSConnected = 1,
+        WTSConnectQuery = 2,
+        WTSShadow = 3,
+        WTSDisconnected = 4,
+        WTSIdle = 5,
+        WTSListen = 6,
+        WTSReset = 7,
+        WTSDown = 8,
+        WTSInit = 9,
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WTS_SESSION_INFO
+    {
+        public int SessionId;
+        [MarshalAs(UnmanagedType.LPStr)] public string pWinStationName;
+        public WTS_CONNECTSTATE_CLASS State;
+    }
+
     [DllImport("wtsapi32.dll", SetLastError = true)]
     public static extern bool WTSQueryUserToken(int sessionId, out IntPtr phToken);
 
@@ -32,6 +55,14 @@ internal static class WtsInterop
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     public static extern bool WTSDisconnectSession(IntPtr hServer, int sessionId, bool bWait);
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Ansi)]
+    public static extern bool WTSEnumerateSessions(
+        IntPtr hServer, int reserved, int version,
+        out IntPtr ppSessionInfo, out int pCount);
+
+    [DllImport("wtsapi32.dll")]
+    public static extern void WTSFreeMemory(IntPtr pMemory);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern int WTSGetActiveConsoleSessionId();
@@ -48,5 +79,52 @@ internal static class WtsInterop
             throw new Win32Exception(Marshal.GetLastWin32Error(), $"WTSQueryUserToken failed for session {sessionId}");
         }
         return token;
+    }
+
+    // Enumere toutes les sessions Windows actives sur la machine locale.
+    public static IReadOnlyList<(int SessionId, WTS_CONNECTSTATE_CLASS State, string Station)> EnumerateSessions()
+    {
+        var list = new List<(int, WTS_CONNECTSTATE_CLASS, string)>();
+        IntPtr pInfo = IntPtr.Zero;
+        try
+        {
+            if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out pInfo, out var count))
+            {
+                return list;
+            }
+            var size = Marshal.SizeOf<WTS_SESSION_INFO>();
+            var current = pInfo;
+            for (var i = 0; i < count; i++)
+            {
+                var info = Marshal.PtrToStructure<WTS_SESSION_INFO>(current);
+                list.Add((info.SessionId, info.State, info.pWinStationName ?? string.Empty));
+                current = IntPtr.Add(current, size);
+            }
+        }
+        finally
+        {
+            if (pInfo != IntPtr.Zero) WTSFreeMemory(pInfo);
+        }
+        return list;
+    }
+
+    // Retourne le SID de l utilisateur connecte a la sessionId donnee, ou null si introuvable.
+    public static string? TryGetUserSidForSession(int sessionId)
+    {
+        IntPtr token = IntPtr.Zero;
+        try
+        {
+            if (!WTSQueryUserToken(sessionId, out token)) return null;
+            using var wi = new WindowsIdentity(token);
+            return wi.User?.Value;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (token != IntPtr.Zero) CloseHandle(token);
+        }
     }
 }

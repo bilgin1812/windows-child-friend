@@ -39,6 +39,7 @@ var userAgentPath = Path.Combine(
 builder.Services.AddSingleton(sp => new Watchdog(
     sp.GetRequiredService<ILogger<Watchdog>>(),
     sp.GetRequiredService<ActiveSessionsRegistry>(),
+    sp.GetRequiredService<SqliteStore>(),
     Path.GetFullPath(userAgentPath)));
 
 builder.Services.AddSingleton<IpcDispatcher>();
