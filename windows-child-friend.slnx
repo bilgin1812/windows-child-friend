@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Contracts/Contracts.csproj" />
+    <Project Path="src/ParentConfig.App/ParentConfig.App.csproj" />
+    <Project Path="src/TimeKeeper.Core/TimeKeeper.Core.csproj" />
+    <Project Path="src/TimeKeeper.Platform.Windows/TimeKeeper.Platform.Windows.csproj" />
+    <Project Path="src/TimeKeeper.Service/TimeKeeper.Service.csproj" />
+    <Project Path="src/UserAgent.App/UserAgent.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TimeKeeper.Core.Tests/TimeKeeper.Core.Tests.csproj" />
+  </Folder>
+</Solution>

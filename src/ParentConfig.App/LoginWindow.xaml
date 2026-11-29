@@ -1,0 +1,47 @@
+<Window x:Class="ParentConfig.App.LoginWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="windows-child-friend — Code parent"
+        Height="320" Width="440"
+        WindowStartupLocation="CenterScreen"
+        Background="#f4f6fa">
+    <Grid Margin="32">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="windows-child-friend"
+                   FontSize="22" FontWeight="SemiBold" Foreground="#202124" />
+        <TextBlock Grid.Row="1" Text="Espace parent — code PIN requis"
+                   FontSize="13" Foreground="#5f6368"
+                   Margin="0,4,0,24" />
+
+        <StackPanel Grid.Row="2">
+            <TextBlock x:Name="PromptText" Text="Entre ton code PIN"
+                       FontSize="13" Foreground="#5f6368" />
+            <PasswordBox x:Name="PinBox" Height="40" Padding="12,10"
+                         BorderBrush="#d5d9e2" BorderThickness="1"
+                         FontSize="18"
+                         Margin="0,8,0,0" />
+            <TextBlock x:Name="ErrorText" Text=""
+                       Foreground="#d13438"
+                       FontSize="12"
+                       Margin="0,8,0,0"
+                       TextWrapping="Wrap" />
+        </StackPanel>
+
+        <Button Grid.Row="3" x:Name="SubmitButton" Content="Valider"
+                Height="40" Margin="0,16,0,0"
+                Background="#0067c0" Foreground="White" BorderThickness="0"
+                FontSize="14" FontWeight="SemiBold"
+                Click="OnSubmit" />
+        <TextBlock Grid.Row="4" Text="Session parent locale, aucune donnée ne quitte le PC."
+                   Foreground="#9aa0a6" FontSize="11"
+                   Margin="0,12,0,0"
+                   HorizontalAlignment="Center" />
+    </Grid>
+</Window>

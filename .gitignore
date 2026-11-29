@@ -1,0 +1,66 @@
+# .NET build outputs
+bin/
+obj/
+out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.vsix
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+*.swp
+*.swo
+
+# Rider / ReSharper
+_ReSharper*/
+*.DotSettings.user
+
+# Test outputs
+TestResults/
+*.coverage
+*.coveragexml
+coverage*.cobertura.xml
+coverage*.info
+
+# NuGet
+*.nupkg
+*.snupkg
+.nuget/
+packages/
+project.lock.json
+
+# OS artifacts
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+
+# User-specific files
+*.local.*
+!settings.local.json
+secrets.json
+
+# Logs
+*.log
+
+# WiX output (when installer/ is added later)
+*.wixobj
+*.wixpdb
+
+# AI / Claude Code tooling (local, non versionné)
+.claude/
+.agents/
+.github/
+
+# BMAD method artifacts (planning, implementation, audit — hors repo public)
+_bmad/
+_bmad-output/
+
+# Notes de session utilisateur (personnelles, jamais versionnées)
+.session-summaries/
+
+# Docs internes work-in-progress (vide pour l'instant)
+docs/

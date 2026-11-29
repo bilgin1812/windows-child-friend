@@ -1,0 +1,85 @@
+<Window x:Class="ParentConfig.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="windows-child-friend"
+        Height="720" Width="1080"
+        WindowStartupLocation="CenterScreen"
+        Background="#f4f6fa">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Background="White" Padding="24,20">
+            <StackPanel>
+                <TextBlock Text="windows-child-friend"
+                           FontSize="22" FontWeight="SemiBold" Foreground="#202124" />
+                <TextBlock Text="Espace parent — temps d'écran et règles"
+                           FontSize="12" Foreground="#5f6368" Margin="0,2,0,0" />
+            </StackPanel>
+        </Border>
+
+        <TabControl Grid.Row="1" Margin="24,16,24,16" Background="Transparent"
+                    BorderThickness="0" Padding="0">
+            <TabItem Header="Vue d'ensemble">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="OverviewPanel" Margin="0,16,0,0" />
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="Applications">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Margin="0,12,0,8"
+                               Text="Pour chaque enfant, décoche les applications qui ne doivent pas compter dans sa limite (ex. outils de devoirs)."
+                               Foreground="#5f6368" FontSize="12" TextWrapping="Wrap" />
+                    <ListBox Grid.Row="1" x:Name="AppsList" BorderThickness="0" Background="Transparent">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="White" CornerRadius="8" Margin="0,4" Padding="12,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding ExecutableName}" FontWeight="SemiBold" FontSize="14" />
+                                            <TextBlock Text="{Binding UserSid}" Foreground="#9aa0a6" FontSize="11" />
+                                        </StackPanel>
+                                        <CheckBox Grid.Column="1" Content="Comptée dans la limite"
+                                                  IsChecked="{Binding Counted, Mode=TwoWay}"
+                                                  Checked="OnCategoryChanged"
+                                                  Unchecked="OnCategoryChanged"
+                                                  Tag="{Binding}" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </TabItem>
+            <TabItem Header="Règles">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Margin="0,12,0,8"
+                               Text="Une règle par enfant. La limite quotidienne peut varier entre semaine et week-end."
+                               Foreground="#5f6368" FontSize="12" TextWrapping="Wrap" />
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="RulesPanel" />
+                    </ScrollViewer>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <StatusBar Grid.Row="2" Background="White" Padding="12,6">
+            <TextBlock x:Name="StatusText" Text="Prêt." Foreground="#5f6368" FontSize="12" />
+        </StatusBar>
+    </Grid>
+</Window>

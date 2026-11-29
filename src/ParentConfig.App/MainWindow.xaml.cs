@@ -1,0 +1,225 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Contracts;
+
+namespace ParentConfig.App;
+
+public partial class MainWindow : Window
+{
+    private readonly IpcClient _ipc;
+    private readonly DispatcherTimer _refreshTimer;
+    private ConfigResult? _config;
+    private SummaryResult? _summary;
+    private GetActiveSessionsResult? _sessions;
+
+    public MainWindow(IpcClient ipc)
+    {
+        InitializeComponent();
+        _ipc = ipc;
+        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        _refreshTimer.Tick += async (_, _) => await RefreshAsync();
+        Loaded += async (_, _) => { await RefreshAsync(); _refreshTimer.Start(); };
+        Closed += (_, _) => _refreshTimer.Stop();
+    }
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            StatusText.Text = "Chargement…";
+            _config = await _ipc.SendTypedAsync<ConfigResult>(IpcMessageTypes.GetConfig, null);
+            _summary = await _ipc.SendTypedAsync<SummaryResult>(
+                IpcMessageTypes.GetSummary, new GetSummaryPayload(null, SummaryPeriod.Today));
+            _sessions = await _ipc.SendTypedAsync<GetActiveSessionsResult>(
+                IpcMessageTypes.GetActiveSessions, new GetActiveSessionsPayload());
+            RenderOverview();
+            RenderApps();
+            RenderRules();
+            StatusText.Text = $"Mis à jour à {DateTime.Now:HH:mm:ss}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Service indisponible : {ex.Message}";
+        }
+    }
+
+    private void RenderOverview()
+    {
+        OverviewPanel.Children.Clear();
+        if (_summary is null) return;
+
+        foreach (var child in _summary.Children)
+        {
+            OverviewPanel.Children.Add(BuildChildCard(child));
+        }
+
+        if (_sessions is not null && _sessions.Sessions.Count > 0)
+        {
+            var sessionsHeader = new TextBlock
+            {
+                Text = "Sessions actives",
+                FontSize = 14, FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 24, 0, 8),
+            };
+            OverviewPanel.Children.Add(sessionsHeader);
+            foreach (var s in _sessions.Sessions)
+            {
+                OverviewPanel.Children.Add(new TextBlock
+                {
+                    Text = $"• {s.DisplayName} — session {s.SessionId} — en ligne depuis {s.MinutesInSession} min",
+                    Foreground = s.IsOnline ? Brushes.Black : Brushes.Gray,
+                    Margin = new Thickness(0, 2, 0, 2),
+                });
+            }
+        }
+    }
+
+    private static Border BuildChildCard(SummaryChild child)
+    {
+        var limit = child.MinutesLimit > 0 ? child.MinutesLimit : 60;
+        var percent = Math.Clamp(child.MinutesConsumed * 100.0 / Math.Max(1, limit), 0, 100);
+
+        var header = new TextBlock
+        {
+            Text = child.DisplayName,
+            FontSize = 18, FontWeight = FontWeights.SemiBold,
+        };
+        var consumed = new TextBlock
+        {
+            Text = $"Consommé : {child.MinutesConsumed} / {limit} min ({percent:F0} %)",
+            FontSize = 13, Foreground = Brushes.Gray,
+            Margin = new Thickness(0, 4, 0, 8),
+        };
+        var bar = new ProgressBar
+        {
+            Minimum = 0, Maximum = limit > 0 ? limit : 1,
+            Value = child.MinutesConsumed,
+            Height = 10,
+            Foreground = percent >= 100
+                ? Brushes.OrangeRed
+                : (percent >= 80 ? Brushes.Orange : new SolidColorBrush(Color.FromRgb(0, 103, 192))),
+        };
+
+        var apps = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        apps.Children.Add(new TextBlock
+        {
+            Text = "Top applications aujourd'hui",
+            FontWeight = FontWeights.SemiBold, FontSize = 13, Margin = new Thickness(0, 0, 0, 4),
+        });
+        foreach (var row in child.Apps.Take(8))
+        {
+            apps.Children.Add(new TextBlock
+            {
+                Text = $"• {row.ExecutableName} — {row.MinutesConsumed} min" + (row.Counted ? "" : " (non comptée)"),
+                FontSize = 12, Foreground = row.Counted ? Brushes.Black : Brushes.Gray,
+                Margin = new Thickness(0, 2, 0, 2),
+            });
+        }
+
+        var stack = new StackPanel();
+        stack.Children.Add(header);
+        stack.Children.Add(consumed);
+        stack.Children.Add(bar);
+        stack.Children.Add(apps);
+
+        return new Border
+        {
+            Background = Brushes.White,
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(16),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = stack,
+        };
+    }
+
+    private void RenderApps()
+    {
+        AppsList.Items.Clear();
+        if (_config is null) return;
+        foreach (var child in _config.Children)
+        {
+            foreach (var cat in _config.AppCategories.Where(c => c.UserSid == child.UserSid))
+            {
+                AppsList.Items.Add(new AppCategoryViewModel
+                {
+                    UserSid = child.DisplayName,
+                    ExecutableName = cat.ExecutableName,
+                    Counted = cat.Counted,
+                    OriginalUserSid = child.UserSid,
+                });
+            }
+        }
+    }
+
+    private async void OnCategoryChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { Tag: AppCategoryViewModel vm }) return;
+        try
+        {
+            StatusText.Text = $"Mise à jour de {vm.ExecutableName}…";
+            await _ipc.SendAsync(IpcMessageTypes.UpsertAppCategory,
+                new UpsertAppCategoryPayload(new AppCategoryRecord(vm.OriginalUserSid, vm.ExecutableName, vm.Counted)));
+            StatusText.Text = $"« {vm.ExecutableName} » {(vm.Counted ? "compte" : "ne compte plus")} pour {vm.UserSid}.";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Erreur : {ex.Message}";
+        }
+    }
+
+    private void RenderRules()
+    {
+        RulesPanel.Children.Clear();
+        if (_config is null) return;
+
+        var kidsWithRules = _config.Children
+            .GroupJoin(_config.Rules, c => c.UserSid, r => r.UserSid, (c, rs) => (Child: c, Rules: rs.ToList()))
+            .ToList();
+
+        foreach (var (child, rules) in kidsWithRules)
+        {
+            RulesPanel.Children.Add(BuildRuleCard(child, rules.FirstOrDefault()));
+        }
+
+        if (kidsWithRules.Count == 0)
+        {
+            RulesPanel.Children.Add(new TextBlock
+            {
+                Text = "Aucun enfant détecté. Demande à l'enfant de se connecter une fois sur le PC pour qu'il apparaisse ici.",
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = Brushes.Gray,
+            });
+        }
+    }
+
+    private Border BuildRuleCard(ChildRecord child, RuleRecord? rule)
+    {
+        var editor = new RuleEditor(_ipc, child, rule);
+        editor.Saved += async (_, _) => await RefreshAsync();
+        return new Border
+        {
+            Background = Brushes.White,
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(16),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = editor,
+        };
+    }
+
+    private sealed class AppCategoryViewModel : INotifyPropertyChanged
+    {
+        private bool _counted;
+        public string UserSid { get; set; } = string.Empty;
+        public string OriginalUserSid { get; set; } = string.Empty;
+        public string ExecutableName { get; set; } = string.Empty;
+        public bool Counted { get => _counted; set { _counted = value; OnPropertyChanged(); } }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+        private void OnPropertyChanged([CallerMemberName] string? name = null)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+}
