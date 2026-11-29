@@ -8,4 +8,5 @@ public sealed class SystemClock : IClock
     public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
     public long MonotonicTicks => Environment.TickCount64;
     public int MonotonicTicksPerSecond => 1000;
+    public TimeZoneInfo LocalTimeZone => TimeZoneInfo.Local;
 }

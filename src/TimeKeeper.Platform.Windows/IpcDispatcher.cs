@@ -254,7 +254,7 @@ public sealed class IpcDispatcher
     private IpcResponse HandleGetSummary(JsonElement? payload)
     {
         var dto = Deserialize<GetSummaryPayload>(payload) ?? new GetSummaryPayload(null, SummaryPeriod.Today);
-        var today = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
+        var today = _clock.TodayLocal();
         var children = _store.ListChildren();
         var categories = _store.ListAppCategories();
         var rules = _store.ListRules();
@@ -263,11 +263,11 @@ public sealed class IpcDispatcher
             .Where(c => dto.UserSid is null || string.Equals(c.Sid, dto.UserSid, StringComparison.OrdinalIgnoreCase))
             .Select(c =>
             {
-                var samples = _store.GetForegroundEventsForDay(c.Sid, today);
+                var samples = _store.GetForegroundEventsForLocalDay(c.Sid, today, _clock.LocalTimeZone);
                 var counted = RuleEngine.FilterCounted(samples, categories, c.Sid).ToList();
                 var totalSec = counted.Sum(s => (long)s.DurationSeconds);
                 var rule = rules.FirstOrDefault(r => r.UserSid == c.Sid);
-                var limit = rule?.DailyLimitForToday(_clock.UtcNow.ToLocalTime()) ?? 0;
+                var limit = rule?.DailyLimitForToday(_clock.NowLocal()) ?? 0;
                 var appRows = samples
                     .GroupBy(s => s.ExecutableName)
                     .Select(g => new SummaryAppRow(
@@ -299,8 +299,10 @@ public sealed class IpcDispatcher
     private IpcResponse HandleGetForegroundHistory(JsonElement? payload)
     {
         var dto = Deserialize<GetForegroundHistoryPayload>(payload) ?? throw new ArgumentException("payload required");
+        // Issue #6: dto.FromUtc est interprété comme un jour LOCAL (c'est le jour
+        // que le dashboard affiche à l'utilisateur).
         var day = DateOnly.FromDateTime(dto.FromUtc);
-        var samples = _store.GetForegroundEventsForDay(dto.UserSid, day);
+        var samples = _store.GetForegroundEventsForLocalDay(dto.UserSid, day, _clock.LocalTimeZone);
         var rows = samples.Select(s => new ForegroundHistoryRow(s.StartedAtUtc.UtcDateTime, s.ExecutableName, s.DurationSeconds)).ToList();
         return Ok(new GetForegroundHistoryResult(rows));
     }
@@ -344,8 +346,10 @@ public sealed class IpcDispatcher
     private IpcResponse HandleGetWeekSummary(JsonElement? payload)
     {
         var dto = Deserialize<GetWeekSummaryPayload>(payload) ?? new GetWeekSummaryPayload(null);
-        var today = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
+        // Issue #6: fenêtre en jours locaux.
+        var today = _clock.TodayLocal();
         var from = today.AddDays(-6);
+        var tz = _clock.LocalTimeZone;
         var children = _store.ListChildren()
             .Where(c => dto.UserSid is null || string.Equals(c.Sid, dto.UserSid, StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -355,7 +359,7 @@ public sealed class IpcDispatcher
         var kids = new List<WeekChildSummary>();
         foreach (var c in children)
         {
-            var samples = _store.GetForegroundEventsInRange(c.Sid, from, today);
+            var samples = _store.GetForegroundEventsInLocalRange(c.Sid, from, today, tz);
             var counted = RuleEngine.FilterCounted(samples, categories, c.Sid).ToList();
             var rule = rules.FirstOrDefault(r => string.Equals(r.UserSid, c.Sid, StringComparison.OrdinalIgnoreCase));
 
@@ -364,8 +368,9 @@ public sealed class IpcDispatcher
             {
                 var day = from.AddDays(i);
                 var dayStr = day.ToString("yyyy-MM-dd");
+                // Projection UTC -> jour LOCAL pour regrouper.
                 var seconds = counted
-                    .Where(s => s.StartedAtUtc.UtcDateTime.ToString("yyyy-MM-dd") == dayStr)
+                    .Where(s => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(s.StartedAtUtc, tz).DateTime).ToString("yyyy-MM-dd") == dayStr)
                     .Sum(s => (long)s.DurationSeconds);
                 var minutes = (int)(seconds / 60);
 
@@ -391,7 +396,7 @@ public sealed class IpcDispatcher
         var dto = Deserialize<GrantBonusPayload>(payload) ?? throw new ArgumentException("payload required");
         if (string.IsNullOrWhiteSpace(dto.UserSid)) return Err(ResultCode.InternalError, "UserSid requis");
         if (dto.Minutes == 0) return Err(ResultCode.InternalError, "Minutes doit etre non nul");
-        var today = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
+        var today = _clock.TodayLocal();
         var newTotal = _store.AddBonusMinutes(dto.UserSid, today, dto.Minutes);
         _logger.LogInformation("Bonus {Min} min granted to {User}, total today = {Total}",
             dto.Minutes, dto.UserSid, newTotal);

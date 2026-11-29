@@ -71,6 +71,13 @@ public sealed class SqliteStore : IDisposable
             BackupBeforeMigration(3);
             ApplyV3();
             StampVersion(3);
+            current = 3;
+        }
+        if (current < 4)
+        {
+            BackupBeforeMigration(4);
+            ApplyV4();
+            StampVersion(4);
         }
     }
 
@@ -228,6 +235,47 @@ public sealed class SqliteStore : IDisposable
             );";
         cmd.ExecuteNonQuery();
         tx.Commit();
+    }
+
+    private void ApplyV4()
+    {
+        // Issue #4: état du PIN rate-limiter persisté sur parent_config pour
+        // survivre à un redémarrage du service.
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            ALTER TABLE parent_config ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE parent_config ADD COLUMN lockout_until_utc TEXT NULL;";
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    // --- PIN rate limiter state (persist, issue #4) ---
+
+    public (int FailedAttempts, DateTimeOffset? LockoutUntilUtc) GetPinLimiterState()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT failed_attempts, lockout_until_utc FROM parent_config WHERE id = 1";
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return (0, null);
+        var fa = r.IsDBNull(0) ? 0 : r.GetInt32(0);
+        DateTimeOffset? until = r.IsDBNull(1) ? null : DateTimeOffset.Parse(r.GetString(1));
+        return (fa, until);
+    }
+
+    public void SetPinLimiterState(int failedAttempts, DateTimeOffset? lockoutUntilUtc)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"UPDATE parent_config
+                            SET failed_attempts = $f, lockout_until_utc = $u
+                            WHERE id = 1";
+        cmd.Parameters.AddWithValue("$f", failedAttempts);
+        cmd.Parameters.AddWithValue("$u", lockoutUntilUtc.HasValue ? lockoutUntilUtc.Value.UtcDateTime.ToString("O") : (object)DBNull.Value);
+        cmd.ExecuteNonQuery();
     }
 
     // --- PIN ---
@@ -471,17 +519,33 @@ public sealed class SqliteStore : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    public IReadOnlyList<ForegroundSample> GetForegroundEventsForDay(string userSid, DateOnly dateUtc)
+    // Issue #6: on sélectionne sur un INTERVALLE UTC [startUtc, endUtc[ qui
+    // correspond au jour LOCAL demandé. Évite que le compteur se reset à
+    // minuit UTC alors que les limites sont en heure locale.
+    public IReadOnlyList<ForegroundSample> GetForegroundEventsForLocalDay(
+        string userSid, DateOnly localDay, TimeZoneInfo tz)
+    {
+        var startLocal = localDay.ToDateTime(TimeOnly.MinValue);
+        var endLocal = localDay.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        var startUtc = TimeZoneInfo.ConvertTimeToUtc(startLocal, tz);
+        var endUtc = TimeZoneInfo.ConvertTimeToUtc(endLocal, tz);
+        return GetForegroundEventsInUtcRange(userSid, startUtc, endUtc);
+    }
+
+    public IReadOnlyList<ForegroundSample> GetForegroundEventsInUtcRange(
+        string userSid, DateTime startUtcInclusive, DateTime endUtcExclusive)
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"SELECT executable_name, started_at_utc, duration_seconds
                             FROM foreground_event
                             WHERE user_sid = $sid
-                              AND substr(started_at_utc, 1, 10) = $d
+                              AND started_at_utc >= $start
+                              AND started_at_utc < $end
                             ORDER BY started_at_utc";
         cmd.Parameters.AddWithValue("$sid", userSid);
-        cmd.Parameters.AddWithValue("$d", dateUtc.ToString("yyyy-MM-dd"));
+        cmd.Parameters.AddWithValue("$start", startUtcInclusive.ToString("O"));
+        cmd.Parameters.AddWithValue("$end", endUtcExclusive.ToString("O"));
         using var r = cmd.ExecuteReader();
         var list = new List<ForegroundSample>();
         while (r.Read())
@@ -556,28 +620,15 @@ public sealed class SqliteStore : IDisposable
         return dict;
     }
 
-    public IReadOnlyList<ForegroundSample> GetForegroundEventsInRange(string userSid, DateOnly fromUtc, DateOnly toUtc)
+    // Issue #6: range de jours locaux [fromLocal, toLocal] inclusif.
+    public IReadOnlyList<ForegroundSample> GetForegroundEventsInLocalRange(
+        string userSid, DateOnly fromLocal, DateOnly toLocal, TimeZoneInfo tz)
     {
-        using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"SELECT executable_name, started_at_utc, duration_seconds
-                            FROM foreground_event
-                            WHERE user_sid = $sid
-                              AND substr(started_at_utc, 1, 10) BETWEEN $f AND $t
-                            ORDER BY started_at_utc";
-        cmd.Parameters.AddWithValue("$sid", userSid);
-        cmd.Parameters.AddWithValue("$f", fromUtc.ToString("yyyy-MM-dd"));
-        cmd.Parameters.AddWithValue("$t", toUtc.ToString("yyyy-MM-dd"));
-        using var r = cmd.ExecuteReader();
-        var list = new List<ForegroundSample>();
-        while (r.Read())
-        {
-            list.Add(new ForegroundSample(
-                userSid, r.GetString(0),
-                DateTimeOffset.Parse(r.GetString(1)),
-                r.GetInt32(2)));
-        }
-        return list;
+        var startLocal = fromLocal.ToDateTime(TimeOnly.MinValue);
+        var endLocal = toLocal.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        var startUtc = TimeZoneInfo.ConvertTimeToUtc(startLocal, tz);
+        var endUtc = TimeZoneInfo.ConvertTimeToUtc(endLocal, tz);
+        return GetForegroundEventsInUtcRange(userSid, startUtc, endUtc);
     }
 
     // --- Bonus de temps (table daily_bonus, v3) ---

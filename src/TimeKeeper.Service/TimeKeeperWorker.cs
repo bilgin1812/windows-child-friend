@@ -78,7 +78,8 @@ public sealed class TimeKeeperWorker : BackgroundService
 
     private void EvaluateBudgets()
     {
-        var today = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
+        // Issue #6: jour budgétaire en heure locale.
+        var today = _clock.TodayLocal();
         foreach (var session in _sessions.OnlineSessions.ToList())
         {
             // Mode devoirs : budget evalue mais aucune action emise.
@@ -90,7 +91,7 @@ public sealed class TimeKeeperWorker : BackgroundService
 
             var rule = _store.FindActiveRuleFor(session.UserSid);
             if (rule is null) continue;
-            var samples = _store.GetForegroundEventsForDay(session.UserSid, today);
+            var samples = _store.GetForegroundEventsForLocalDay(session.UserSid, today, _clock.LocalTimeZone);
             var categories = _store.ListAppCategories();
 
             var bonus = _store.GetBonusMinutes(session.UserSid, today);
@@ -105,13 +106,19 @@ public sealed class TimeKeeperWorker : BackgroundService
                 _logger.LogInformation("Warning queued for session {Sid} ({User}) at {Rem}s remaining",
                     session.SessionId, session.UserSid, verdict.RemainingSeconds);
             }
-            else if (verdict.Phase == PolicyPhase.Enforce && last != PolicyPhase.Enforce)
+            else if (verdict.Phase == PolicyPhase.Enforce)
             {
+                // Issue #7: tant que la phase reste Enforce, on garantit qu'un
+                // enforce est en file. ActionQueue dédoublonne via (session, type)
+                // et re-livre après RedeliveryTimeout si pas d'ACK positif.
                 var type = EndActionTypeMap(rule.EndAction);
-                var grace = type == EndActionType.CloseApps ? 10 : 0;
-                _actions.Enqueue(session.SessionId, session.UserSid, type, grace, "daily limit reached");
-                _logger.LogInformation("Enforce queued for session {Sid} ({User}), action {Type}",
-                    session.SessionId, session.UserSid, type);
+                if (!_actions.HasUnacknowledgedEnforce(session.SessionId, type))
+                {
+                    var grace = type == EndActionType.CloseApps ? 10 : 0;
+                    _actions.Enqueue(session.SessionId, session.UserSid, type, grace, "daily limit reached");
+                    _logger.LogInformation("Enforce queued for session {Sid} ({User}), action {Type}",
+                        session.SessionId, session.UserSid, type);
+                }
             }
 
             _lastPhase[key] = verdict.Phase;

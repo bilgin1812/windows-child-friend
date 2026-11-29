@@ -9,6 +9,7 @@ public sealed class BudgetCalculatorTests
         public DateTimeOffset UtcNow { get; set; } = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
         public long MonotonicTicks { get; set; } = 1000;
         public int MonotonicTicksPerSecond => 1000;
+        public TimeZoneInfo LocalTimeZone { get; set; } = TimeZoneInfo.Utc;
     }
 
     [Fact]

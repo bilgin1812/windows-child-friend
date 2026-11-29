@@ -9,6 +9,7 @@ public sealed class RuleEngineTests
         public DateTimeOffset UtcNow { get; set; } = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
         public long MonotonicTicks { get; set; } = 1000;
         public int MonotonicTicksPerSecond => 1000;
+        public TimeZoneInfo LocalTimeZone { get; set; } = TimeZoneInfo.Utc;
     }
 
     private readonly FakeClock _clock = new();
@@ -91,6 +92,21 @@ public sealed class RuleEngineTests
         var rule = MakeRule(dailyLimitsPerDay: new[] { 60, PolicyEvaluator.Unlimited, 60, 60, 60, 60, 60 });
         var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
         Assert.Equal(PolicyPhase.WithinBudget, v.Phase);
+    }
+
+    [Fact]
+    public void TodayLocal_StraddlesMidnightCorrectly()
+    {
+        // Issue #6: à 22h30 UTC un dimanche, en UTC+2, c'est déjà lundi 00h30
+        // local. Le jour budgétaire doit être lundi, pas dimanche.
+        var utcPlus2 = TimeZoneInfo.CreateCustomTimeZone("test+2", TimeSpan.FromHours(2), "+2", "+2");
+        var clock = new FakeClock
+        {
+            UtcNow = new DateTimeOffset(2026, 11, 29, 22, 30, 0, TimeSpan.Zero),  // Sunday 22h30 UTC
+            LocalTimeZone = utcPlus2,
+        };
+        Assert.Equal(new DateOnly(2026, 11, 30), clock.TodayLocal());    // Monday locally
+        Assert.Equal(DayOfWeek.Monday, clock.NowLocal().DayOfWeek);
     }
 
     [Fact]
