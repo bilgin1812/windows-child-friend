@@ -1,5 +1,6 @@
 using System.IO.Pipes;
-using System.Text;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using Contracts;
 using Microsoft.Extensions.Logging;
@@ -10,6 +11,12 @@ namespace TimeKeeper.Platform.Windows;
 // Protocole wire : chaque frame = JSON UTF-8 + NUL byte (0x00) comme délimiteur.
 // Un client ouvre le pipe, écrit une IpcEnvelope, lit une IpcResponse, peut en
 // envoyer d'autres sur la même connexion.
+//
+// Sécurité (issues #1/#2/#3):
+//  - DACL : SYSTEM + Administrators FullControl, AuthenticatedUsers ReadWrite.
+//  - Identité : résolue via RunAsClient sur le token du pipe client. Le champ
+//    "sender" dans l'enveloppe JSON est logué si incohérent mais JAMAIS utilisé.
+//  - AuthContext propagé au dispatcher pour le gatekeeping ParentOnly.
 public sealed class IpcServer
 {
     public const string PipeName = "windows-child-friend-timekeeper";
@@ -31,18 +38,12 @@ public sealed class IpcServer
 
     public async Task RunAsync(CancellationToken ct)
     {
-        _logger.LogInformation("IPC server starting on pipe {Pipe}", PipeName);
+        _logger.LogInformation("IPC server starting on pipe {Pipe} (DACL: SYSTEM+Admins=FullControl, AuthenticatedUsers=RW)", PipeName);
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                var pipe = new NamedPipeServerStream(
-                    PipeName,
-                    PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
-
+                var pipe = CreateSecuredServerStream();
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 _ = Task.Run(() => HandleConnectionAsync(pipe, ct), ct);
             }
@@ -58,9 +59,46 @@ public sealed class IpcServer
         }
     }
 
+    private static NamedPipeServerStream CreateSecuredServerStream()
+    {
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            PipeAccessRights.FullControl,
+            AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            PipeAccessRights.FullControl,
+            AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize,
+            AccessControlType.Allow));
+
+        return NamedPipeServerStreamAcl.Create(
+            PipeName,
+            PipeDirection.InOut,
+            NamedPipeServerStream.MaxAllowedServerInstances,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,
+            inBufferSize: 0,
+            outBufferSize: 0,
+            pipeSecurity: security);
+    }
+
     private async Task HandleConnectionAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
         using var _ = pipe;
+
+        var resolved = PipeClientIdentity.TryResolve(pipe);
+        if (resolved is null)
+        {
+            _logger.LogWarning("IPC: could not resolve client identity, closing connection");
+            return;
+        }
+        _logger.LogDebug("IPC: client connected sid={Sid} name={Name} session={Session} admin={Admin}",
+            resolved.UserSid, resolved.UserName, resolved.SessionId, resolved.IsAdministrator);
+
         var buffer = new MemoryStream();
         var tmp = new byte[4096];
 
@@ -76,7 +114,7 @@ public sealed class IpcServer
                     {
                         var frame = buffer.ToArray();
                         buffer.SetLength(0);
-                        var response = await ProcessFrameAsync(frame).ConfigureAwait(false);
+                        var response = await ProcessFrameAsync(frame, resolved).ConfigureAwait(false);
                         var payload = JsonSerializer.SerializeToUtf8Bytes(response, Json);
                         await pipe.WriteAsync(payload, ct).ConfigureAwait(false);
                         await pipe.WriteAsync(new[] { FrameDelimiter }, ct).ConfigureAwait(false);
@@ -98,19 +136,47 @@ public sealed class IpcServer
         }
     }
 
-    private async Task<IpcResponse> ProcessFrameAsync(byte[] frame)
+    private async Task<IpcResponse> ProcessFrameAsync(byte[] frame, PipeClientIdentity.ResolvedClient resolved)
     {
         try
         {
             using var doc = JsonDocument.Parse(frame);
             var root = doc.RootElement;
             var type = root.GetProperty("type").GetString() ?? string.Empty;
-            var senderEl = root.GetProperty("sender");
-            var sender = new IpcSender(
-                senderEl.GetProperty("sessionId").GetInt32(),
-                senderEl.GetProperty("userSid").GetString() ?? string.Empty);
+
+            // Audit: si le client prétend un sender différent de l'identité OS,
+            // on log — c'est soit un client ancien, soit une tentative de forge.
+            if (root.TryGetProperty("sender", out var senderEl)
+                && senderEl.ValueKind == JsonValueKind.Object
+                && senderEl.TryGetProperty("userSid", out var sidEl)
+                && sidEl.ValueKind == JsonValueKind.String)
+            {
+                var claimedSid = sidEl.GetString();
+                if (!string.IsNullOrEmpty(claimedSid)
+                    && !string.Equals(claimedSid, resolved.UserSid, StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogWarning(
+                        "IPC: envelope sender SID {Claimed} differs from OS-resolved {Resolved} on {Type} — using OS identity",
+                        claimedSid, resolved.UserSid, type);
+                }
+            }
+
+            string? authToken = null;
+            if (root.TryGetProperty("authToken", out var tokenEl) && tokenEl.ValueKind == JsonValueKind.String)
+            {
+                authToken = tokenEl.GetString();
+            }
+
+            var auth = new AuthContext(
+                resolved.UserSid,
+                resolved.UserName,
+                resolved.SessionId,
+                resolved.IsAdministrator,
+                authToken);
+
+            var resolvedSender = new IpcSender(resolved.SessionId, resolved.UserSid);
             var payload = root.TryGetProperty("payload", out var p) ? (JsonElement?)p : null;
-            return await _dispatcher.DispatchAsync(type, sender, payload).ConfigureAwait(false);
+            return await _dispatcher.DispatchAsync(type, resolvedSender, payload, auth).ConfigureAwait(false);
         }
         catch (JsonException ex)
         {

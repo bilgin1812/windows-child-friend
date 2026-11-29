@@ -7,6 +7,8 @@ namespace TimeKeeper.Platform.Windows;
 
 // AD-17. Dispatcher central qui mappe un Type IPC vers un handler C#.
 // Toute valeur inconnue -> UnknownCommand.
+// Depuis le patch sécurité (issues #1/#2/#3): CheckAuthorization filtre d'abord
+// selon la catégorie (Open/Agent/Parent) et l'AuthContext OS-résolu.
 public sealed class IpcDispatcher
 {
     private readonly ILogger<IpcDispatcher> _logger;
@@ -18,6 +20,7 @@ public sealed class IpcDispatcher
     private readonly Watchdog _watchdog;
     private readonly HomeworkModeRegistry _homework;
     private readonly RuleEngine _engine;
+    private readonly ParentSessionManager _parentSessions;
 
     public IpcDispatcher(
         ILogger<IpcDispatcher> logger,
@@ -28,7 +31,8 @@ public sealed class IpcDispatcher
         ActionQueue actions,
         Watchdog watchdog,
         HomeworkModeRegistry homework,
-        RuleEngine engine)
+        RuleEngine engine,
+        ParentSessionManager parentSessions)
     {
         _logger = logger;
         _store = store;
@@ -39,17 +43,21 @@ public sealed class IpcDispatcher
         _watchdog = watchdog;
         _homework = homework;
         _engine = engine;
+        _parentSessions = parentSessions;
     }
 
-    public Task<IpcResponse> DispatchAsync(string type, IpcSender sender, JsonElement? payload)
+    public Task<IpcResponse> DispatchAsync(string type, IpcSender sender, JsonElement? payload, AuthContext auth)
     {
+        var denial = CheckAuthorization(type, auth);
+        if (denial is not null) return Task.FromResult(denial);
+
         try
         {
             return type switch
             {
                 IpcMessageTypes.Ping => Task.FromResult(HandlePing(sender)),
                 IpcMessageTypes.SetInitialPin => Task.FromResult(HandleSetInitialPin(payload)),
-                IpcMessageTypes.CheckPin => Task.FromResult(HandleCheckPin(payload)),
+                IpcMessageTypes.CheckPin => Task.FromResult(HandleCheckPin(payload, auth)),
                 IpcMessageTypes.ChangePin => Task.FromResult(HandleChangePin(payload)),
                 IpcMessageTypes.UpsertRule => Task.FromResult(HandleUpsertRule(payload)),
                 IpcMessageTypes.DeleteRule => Task.FromResult(HandleDeleteRule(payload)),
@@ -68,6 +76,7 @@ public sealed class IpcDispatcher
                 IpcMessageTypes.GrantBonus => Task.FromResult(HandleGrantBonus(payload)),
                 IpcMessageTypes.SetHomeworkMode => Task.FromResult(HandleSetHomeworkMode(payload)),
                 IpcMessageTypes.GetHealth => Task.FromResult(HandleGetHealth()),
+                IpcMessageTypes.GetAuthState => Task.FromResult(HandleGetAuthState()),
                 _ => Task.FromResult(new IpcResponse(false, ResultCode.UnknownCommand, $"Unknown type: {type}", null)),
             };
         }
@@ -76,6 +85,31 @@ public sealed class IpcDispatcher
             _logger.LogError(ex, "Dispatch failed for type {Type}", type);
             return Task.FromResult(new IpcResponse(false, ResultCode.InternalError, ex.Message, null));
         }
+    }
+
+    // Gatekeeper central (issue #2). Trois catégories:
+    //  Open        -> toujours OK (rate-limiter protège CheckPin).
+    //  AgentOnly   -> OK; l'identité OS est déjà substituée côté IpcServer.
+    //  ParentOnly  -> admin Windows OU token émis par CheckPin lié au SID OS.
+    //                 SetInitialPin: admin uniquement (pas de token possible).
+    private IpcResponse? CheckAuthorization(string type, AuthContext auth)
+    {
+        if (IpcMessageCategory.Open.Contains(type)) return null;
+        if (IpcMessageCategory.AgentOnly.Contains(type)) return null;
+        if (IpcMessageCategory.ParentOnly.Contains(type))
+        {
+            if (type == IpcMessageTypes.SetInitialPin)
+            {
+                if (auth.IsAdministrator) return null;
+                _logger.LogWarning("Denied SetInitialPin from non-admin {Sid} ({Name})", auth.ResolvedUserSid, auth.ResolvedUserName);
+                return Err(ResultCode.AdminRequired, "Seul un administrateur Windows peut initialiser le PIN.");
+            }
+            if (auth.IsAdministrator) return null;
+            if (_parentSessions.IsValid(auth.SuppliedAuthToken, auth.ResolvedUserSid)) return null;
+            _logger.LogWarning("Denied {Type} from {Sid} ({Name}) — not admin, no valid token", type, auth.ResolvedUserSid, auth.ResolvedUserName);
+            return Err(ResultCode.ParentAuthRequired, "Authentification parent requise (PIN).");
+        }
+        return Err(ResultCode.UnknownCommand, $"Unknown type: {type}");
     }
 
     private static IpcResponse Ok(object? payload) => new(true, ResultCode.Ok, null, payload);
@@ -105,26 +139,39 @@ public sealed class IpcDispatcher
         var dto = Deserialize<SetInitialPinPayload>(payload) ?? throw new ArgumentException("payload required");
         if (_store.GetPinHash() is not null) return Err(ResultCode.Unauthorized, "PIN already set");
         _store.SetPinHash(Pbkdf2Hasher.Hash(dto.Pin));
-        _rateLimiter.NoteSuccess();
         return Ok(null);
     }
 
-    private IpcResponse HandleCheckPin(JsonElement? payload)
+    private IpcResponse HandleCheckPin(JsonElement? payload, AuthContext auth)
     {
         var dto = Deserialize<CheckPinPayload>(payload) ?? throw new ArgumentException("payload required");
         if (_rateLimiter.IsLocked(_clock.UtcNow)) return Err(ResultCode.PinLockedOut, "PIN locked");
         var hash = _store.GetPinHash();
         if (hash is null) return Err(ResultCode.Unauthorized, "PIN not configured");
-        if (Pbkdf2Hasher.Verify(dto.Pin, hash)) { _rateLimiter.NoteSuccess(); return Ok(null); }
-        _rateLimiter.NoteFailure(_clock.UtcNow);
-        return Err(ResultCode.PinInvalid, "Wrong PIN");
+        if (!Pbkdf2Hasher.Verify(dto.Pin, hash))
+        {
+            _rateLimiter.NoteFailure(_clock.UtcNow);
+            return Err(ResultCode.PinInvalid, "Wrong PIN");
+        }
+        _rateLimiter.NoteSuccess();
+        var tokenInfo = _parentSessions.IssueToken(auth.ResolvedUserSid);
+        _logger.LogInformation("Parent session opened for {Sid} ({Name}) until {Until}",
+            auth.ResolvedUserSid, auth.ResolvedUserName, tokenInfo.ExpiresAt);
+        return Ok(new CheckPinResult(tokenInfo.Token, tokenInfo.ExpiresAt.UtcDateTime));
     }
 
     private IpcResponse HandleChangePin(JsonElement? payload)
     {
         var dto = Deserialize<ChangePinPayload>(payload) ?? throw new ArgumentException("payload required");
-        var check = HandleCheckPin(new SerializedPayload(new CheckPinPayload(dto.OldPin)).ToElement());
-        if (!check.Ok) return check;
+        if (_rateLimiter.IsLocked(_clock.UtcNow)) return Err(ResultCode.PinLockedOut, "PIN locked");
+        var hash = _store.GetPinHash();
+        if (hash is null) return Err(ResultCode.Unauthorized, "PIN not configured");
+        if (!Pbkdf2Hasher.Verify(dto.OldPin, hash))
+        {
+            _rateLimiter.NoteFailure(_clock.UtcNow);
+            return Err(ResultCode.PinInvalid, "Wrong PIN");
+        }
+        _rateLimiter.NoteSuccess();
         _store.SetPinHash(Pbkdf2Hasher.Hash(dto.NewPin));
         return Ok(null);
     }
@@ -193,6 +240,9 @@ public sealed class IpcDispatcher
         var kids = _store.ListChildren().Select(c => new ChildRecord(c.Sid, c.Name)).ToList();
         return Ok(new ConfigResult(rules, apps, kids, _store.GetPinHash() is not null));
     }
+
+    private IpcResponse HandleGetAuthState()
+        => Ok(new AuthStateResult(_store.GetPinHash() is not null));
 
     // --- Summary & history ---
 
@@ -391,18 +441,5 @@ public sealed class IpcDispatcher
             _logger.LogInformation("ForcePause enqueued for session {Sid} user {User} action {Type}", sid, dto.UserSid, type);
         }
         return Ok(null);
-    }
-
-    // Helper pour re-serialiser/désérialiser un payload typé.
-    private sealed class SerializedPayload
-    {
-        private readonly object _payload;
-        public SerializedPayload(object payload) { _payload = payload; }
-        public JsonElement ToElement()
-        {
-            var json = JsonSerializer.SerializeToUtf8Bytes(_payload, IpcServer.Json);
-            using var doc = JsonDocument.Parse(json);
-            return doc.RootElement.Clone();
-        }
     }
 }

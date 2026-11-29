@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Windows;
 using Contracts;
 
@@ -23,9 +24,9 @@ public partial class LoginWindow : Window
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var config = await _ipc.SendTypedAsync<ConfigResult>(IpcMessageTypes.GetConfig, null, cts.Token);
+            var state = await _ipc.SendTypedAsync<AuthStateResult>(IpcMessageTypes.GetAuthState, null, cts.Token);
             _serviceReachable = true;
-            _firstRun = config is not null && !config.PinConfigured;
+            _firstRun = state is not null && !state.PinConfigured;
             if (_firstRun)
             {
                 PromptText.Text = "Premiere utilisation - choisis un PIN (au moins 4 chiffres).";
@@ -58,16 +59,35 @@ public partial class LoginWindow : Window
 
         try
         {
-            IpcResponse resp = _firstRun
-                ? await _ipc.SendAsync(IpcMessageTypes.SetInitialPin, new SetInitialPinPayload(pin))
-                : await _ipc.SendAsync(IpcMessageTypes.CheckPin, new CheckPinPayload(pin));
-
-            if (resp.Ok)
+            if (_firstRun)
             {
-                Authenticated = true;
-                DialogResult = true;
-                Close();
-                return;
+                // SetInitialPin exige admin Windows; si ParentConfig n'est pas
+                // lance eleve, l'utilisateur recevra AdminRequired.
+                var setResp = await _ipc.SendAsync(IpcMessageTypes.SetInitialPin, new SetInitialPinPayload(pin));
+                if (!setResp.Ok)
+                {
+                    ErrorText.Text = setResp.Code switch
+                    {
+                        ResultCode.AdminRequired => "Pour creer le PIN initial, relance ParentConfig en tant qu'administrateur.",
+                        _ => setResp.Message ?? "Erreur inconnue.",
+                    };
+                    return;
+                }
+                _firstRun = false;
+            }
+
+            var resp = await _ipc.SendAsync(IpcMessageTypes.CheckPin, new CheckPinPayload(pin));
+            if (resp.Ok && resp.Payload is JsonElement el)
+            {
+                var result = JsonSerializer.Deserialize<CheckPinResult>(el.GetRawText(), IpcClient.Json);
+                if (result is not null && !string.IsNullOrEmpty(result.AuthToken))
+                {
+                    _ipc.SetAuthToken(result.AuthToken);
+                    Authenticated = true;
+                    DialogResult = true;
+                    Close();
+                    return;
+                }
             }
 
             ErrorText.Text = resp.Code switch

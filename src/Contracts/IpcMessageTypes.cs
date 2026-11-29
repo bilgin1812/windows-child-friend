@@ -37,4 +37,48 @@ public static class IpcMessageTypes
 
     // Système
     public const string GetHealth = "GetHealth";
+    public const string GetAuthState = "GetAuthState";
+}
+
+// Catégorisation des commandes pour le contrôle d'accès IPC (issue #2).
+// - Open     : accessible sans PIN ni admin (handshake, health).
+// - AgentOnly: l'identité résolue du pipe est substituée au sender; les actions
+//              sont scopées à l'utilisateur appelant par construction.
+// - ParentOnly: exige soit admin Windows, soit un token émis par CheckPin.
+//               SetInitialPin reste admin-only (pas de token possible avant PIN).
+public static class IpcMessageCategory
+{
+    public static readonly HashSet<string> Open = new(StringComparer.Ordinal)
+    {
+        IpcMessageTypes.CheckPin,
+        IpcMessageTypes.GetHealth,
+        IpcMessageTypes.GetAuthState,
+    };
+
+    public static readonly HashSet<string> AgentOnly = new(StringComparer.Ordinal)
+    {
+        IpcMessageTypes.Ping,
+        IpcMessageTypes.ForegroundEvent,
+        IpcMessageTypes.SessionStarted,
+        IpcMessageTypes.SessionEnded,
+        IpcMessageTypes.ActionAck,
+    };
+
+    public static readonly HashSet<string> ParentOnly = new(StringComparer.Ordinal)
+    {
+        IpcMessageTypes.SetInitialPin,
+        IpcMessageTypes.ChangePin,
+        IpcMessageTypes.UpsertRule,
+        IpcMessageTypes.DeleteRule,
+        IpcMessageTypes.UpsertAppCategory,
+        IpcMessageTypes.AddChild,
+        IpcMessageTypes.GetConfig,
+        IpcMessageTypes.GetSummary,
+        IpcMessageTypes.GetActiveSessions,
+        IpcMessageTypes.GetForegroundHistory,
+        IpcMessageTypes.GetWeekSummary,
+        IpcMessageTypes.ForcePause,
+        IpcMessageTypes.GrantBonus,
+        IpcMessageTypes.SetHomeworkMode,
+    };
 }

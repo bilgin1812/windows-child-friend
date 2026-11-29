@@ -8,6 +8,14 @@ public sealed record SetInitialPinPayload(string Pin);
 public sealed record CheckPinPayload(string Pin);
 public sealed record ChangePinPayload(string OldPin, string NewPin);
 
+// CheckPin OK -> renvoie un token de session parent (sliding TTL).
+// Le client stocke le token et l'envoie dans IpcEnvelope.AuthToken pour chaque
+// commande ParentOnly. Les admins Windows passent sans token.
+public sealed record CheckPinResult(string AuthToken, DateTime ExpiresAtUtc);
+
+// Open: permet au LoginWindow de détecter firstRun sans exposer GetConfig.
+public sealed record AuthStateResult(bool PinConfigured);
+
 // --- ParentConfig -> Service : enfants ---
 public sealed record AddChildPayload(string UserSid, string DisplayName);
 

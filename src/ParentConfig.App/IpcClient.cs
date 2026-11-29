@@ -1,6 +1,5 @@
 using System.IO;
 using System.IO.Pipes;
-using System.Security.Principal;
 using System.Text.Json;
 using Contracts;
 
@@ -18,9 +17,14 @@ public sealed class IpcClient : IAsyncDisposable
 
     private NamedPipeClientStream? _pipe;
     private readonly SemaphoreSlim _mutex = new(1, 1);
+    private string? _authToken;
 
-    public string UserSid { get; } = WindowsIdentity.GetCurrent().User?.Value ?? "parent";
-    public int SessionId { get; } = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+    // Sender conservé sur le wire pour compat; le serveur l'ignore depuis le
+    // patch sécurité (issue #3) et résout l'identité via le token du pipe.
+    private static readonly IpcSender PlaceholderSender = new(0, string.Empty);
+
+    public void SetAuthToken(string? token) => _authToken = token;
+    public bool HasAuthToken => !string.IsNullOrEmpty(_authToken);
 
     public async Task<IpcResponse> SendAsync(string type, object? payload, CancellationToken ct = default)
     {
@@ -34,7 +38,7 @@ public sealed class IpcClient : IAsyncDisposable
                 await _pipe.ConnectAsync(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
             }
 
-            var envelope = new IpcEnvelope(type, new IpcSender(SessionId, UserSid), DateTimeOffset.UtcNow, payload);
+            var envelope = new IpcEnvelope(type, PlaceholderSender, DateTimeOffset.UtcNow, payload, _authToken);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, Json);
             await _pipe.WriteAsync(bytes, ct).ConfigureAwait(false);
             await _pipe.WriteAsync(new[] { FrameDelimiter }, ct).ConfigureAwait(false);

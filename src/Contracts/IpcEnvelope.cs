@@ -1,13 +1,16 @@
 namespace Contracts;
 
 // Enveloppe standard pour tout message IPC (AD-7, AD-17).
-// Le sender porte l'identité session + SID (AD-16). Payload est le DTO typé
-// défini dans Payloads.cs, désérialisé selon Type.
+// Le Sender est conservé pour compat wire mais le service l'IGNORE depuis le
+// patch sécurité (issue #3): l'identité réelle est résolue depuis le token du
+// pipe client. AuthToken (optionnel) est émis par CheckPin et accompagne les
+// commandes ParentOnly pour les parents non-admin (issue #2).
 public sealed record IpcEnvelope(
     string Type,
     IpcSender Sender,
     DateTimeOffset Timestamp,
-    object? Payload);
+    object? Payload,
+    string? AuthToken = null);
 
 public sealed record IpcSender(
     int SessionId,

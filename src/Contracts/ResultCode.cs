@@ -11,4 +11,7 @@ public enum ResultCode
     UnknownSession,
     UnknownCommand,
     InternalError,
+    AdminRequired,
+    ParentAuthRequired,
+    AgentOnly,
 }

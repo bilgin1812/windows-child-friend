@@ -33,6 +33,7 @@ builder.Services.AddSingleton<ActiveSessionsRegistry>();
 builder.Services.AddSingleton<ActionQueue>();
 builder.Services.AddSingleton<SessionNotifications>();
 builder.Services.AddSingleton<HomeworkModeRegistry>();
+builder.Services.AddSingleton<ParentSessionManager>();
 
 var userAgentPath = Path.Combine(
     Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? string.Empty,
