@@ -8,6 +8,9 @@ public sealed record SetInitialPinPayload(string Pin);
 public sealed record CheckPinPayload(string Pin);
 public sealed record ChangePinPayload(string OldPin, string NewPin);
 
+// --- ParentConfig -> Service : enfants ---
+public sealed record AddChildPayload(string UserSid, string DisplayName);
+
 // --- ParentConfig -> Service : règles ---
 public sealed record RuleRecord(
     string? RuleId,          // null à la création, assigné par le service (AD-17)

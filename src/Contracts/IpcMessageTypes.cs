@@ -13,6 +13,7 @@ public static class IpcMessageTypes
     public const string DeleteRule = "DeleteRule";
     public const string UpsertAppCategory = "UpsertAppCategory";
     public const string GetConfig = "GetConfig";
+    public const string AddChild = "AddChild";
 
     // Client (ParentConfig) -> Service : état & historique
     public const string GetSummary = "GetSummary";

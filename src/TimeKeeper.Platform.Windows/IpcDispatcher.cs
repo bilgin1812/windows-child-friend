@@ -48,6 +48,7 @@ public sealed class IpcDispatcher
                 IpcMessageTypes.UpsertRule => Task.FromResult(HandleUpsertRule(payload)),
                 IpcMessageTypes.DeleteRule => Task.FromResult(HandleDeleteRule(payload)),
                 IpcMessageTypes.UpsertAppCategory => Task.FromResult(HandleUpsertAppCategory(payload)),
+                IpcMessageTypes.AddChild => Task.FromResult(HandleAddChild(payload)),
                 IpcMessageTypes.GetConfig => Task.FromResult(HandleGetConfig()),
                 IpcMessageTypes.GetSummary => Task.FromResult(HandleGetSummary(payload)),
                 IpcMessageTypes.GetActiveSessions => Task.FromResult(HandleGetActiveSessions()),
@@ -144,6 +145,17 @@ public sealed class IpcDispatcher
     {
         var dto = Deserialize<UpsertAppCategoryPayload>(payload) ?? throw new ArgumentException("payload required");
         _store.UpsertAppCategory(new AppCategory(dto.Category.UserSid, dto.Category.ExecutableName, dto.Category.Counted));
+        return Ok(null);
+    }
+
+    private IpcResponse HandleAddChild(JsonElement? payload)
+    {
+        var dto = Deserialize<AddChildPayload>(payload) ?? throw new ArgumentException("payload required");
+        if (string.IsNullOrWhiteSpace(dto.UserSid) || string.IsNullOrWhiteSpace(dto.DisplayName))
+        {
+            return Err(ResultCode.InternalError, "UserSid et DisplayName sont obligatoires.");
+        }
+        _store.EnsureChild(dto.UserSid, dto.DisplayName);
         return Ok(null);
     }
 

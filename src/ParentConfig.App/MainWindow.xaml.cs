@@ -52,6 +52,31 @@ public partial class MainWindow : Window
         OverviewPanel.Children.Clear();
         if (_summary is null) return;
 
+        if (_summary.Children.Count == 0)
+        {
+            var emptyStack = new StackPanel();
+            emptyStack.Children.Add(new TextBlock
+            {
+                Text = "Aucun enfant enregistre pour l instant.",
+                FontSize = 16, FontWeight = FontWeights.SemiBold,
+            });
+            emptyStack.Children.Add(new TextBlock
+            {
+                Text = "Va dans l onglet Regles et clique sur + Ajouter un enfant pour commencer. Ca enregistre un compte Windows local de ce PC comme compte enfant suivi.",
+                Foreground = Brushes.Gray, FontSize = 13,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 8, 0, 0),
+            });
+            OverviewPanel.Children.Add(new Border
+            {
+                Background = Brushes.White,
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(24),
+                Child = emptyStack,
+            });
+            return;
+        }
+
         foreach (var child in _summary.Children)
         {
             OverviewPanel.Children.Add(BuildChildCard(child));
@@ -189,10 +214,22 @@ public partial class MainWindow : Window
         {
             RulesPanel.Children.Add(new TextBlock
             {
-                Text = "Aucun enfant détecté. Demande à l'enfant de se connecter une fois sur le PC pour qu'il apparaisse ici.",
+                Text = "Aucun enfant enregistre pour l instant. Clique sur + Ajouter un enfant ci-dessus. L enfant doit deja avoir son compte Windows local sur ce PC.",
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = Brushes.Gray,
+                FontSize = 13,
             });
+        }
+    }
+
+    private async void OnAddChild(object sender, RoutedEventArgs e)
+    {
+        var dialog = new AddChildDialog(_ipc) { Owner = this };
+        var ok = dialog.ShowDialog();
+        if (ok == true)
+        {
+            StatusText.Text = "Enfant ajoute.";
+            await RefreshAsync();
         }
     }
 
