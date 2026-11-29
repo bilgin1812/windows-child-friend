@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Security.Principal;
 using System.Text.Json;
 using Contracts;
 
@@ -111,7 +112,11 @@ internal static class Program
 
     private static async Task<IpcResponse> SendAsync(string pipeName, string type, object? payload, string? authToken)
     {
-        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        using var pipe = new NamedPipeClientStream(
+            ".", pipeName,
+            PipeDirection.InOut,
+            PipeOptions.Asynchronous,
+            TokenImpersonationLevel.Impersonation);
         try
         {
             await pipe.ConnectAsync(3000);

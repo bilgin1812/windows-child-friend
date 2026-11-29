@@ -23,13 +23,19 @@ public sealed class RuleEngine
     {
         var localNow = _clock.UtcNow.ToLocalTime();
         var baseLimit = rule.DailyLimitForToday(localNow);
-        // Le bonus ne s'applique que s'il y a déjà une limite — sinon la journée
-        // est déjà "unlimited" et le bonus n'a pas de sens.
-        var dailyLimit = baseLimit > 0 ? baseLimit + Math.Max(0, bonusMinutesForToday) : baseLimit;
+        // Sémantique (issue #9): -1 = illimité, 0 = Enforce, N>0 = N minutes.
+        // Bonus s'applique uniquement si une limite positive existe. Un bonus sur
+        // une journée fermée (0) rouvre exactement la durée du bonus.
+        var dailyLimit = baseLimit switch
+        {
+            > 0 => baseLimit + Math.Max(0, bonusMinutesForToday),
+            0 => Math.Max(0, bonusMinutesForToday),
+            _ => baseLimit,  // négatif = illimité, le bonus n'a pas de sens
+        };
         var slot = rule.SlotForNow(localNow);
-        var slotLimit = slot?.MaxMinutes ?? 0;
+        var slotLimit = slot?.MaxMinutes ?? PolicyEvaluator.Unlimited;
 
-        if (dailyLimit <= 0 && slot is null)
+        if (dailyLimit < 0 && slot is null)
         {
             return new RuleVerdict(PolicyPhase.WithinBudget, 0, int.MaxValue, 0, dailyLimit, slotLimit, slot);
         }

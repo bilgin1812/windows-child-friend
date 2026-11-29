@@ -185,8 +185,13 @@ public sealed class IpcDispatcher
         var dailyLimits = r.DailyLimitsPerDay ?? new List<int>();
         if (dailyLimits.Count != 7)
         {
+            // Issue #9: padder avec Unlimited (-1), pas 0. Sinon une liste
+            // malformée fermerait la semaine entière au lieu de laisser passer.
             var padded = new int[7];
-            for (var i = 0; i < 7 && i < dailyLimits.Count; i++) padded[i] = dailyLimits[i];
+            for (var i = 0; i < 7; i++)
+            {
+                padded[i] = i < dailyLimits.Count ? dailyLimits[i] : PolicyEvaluator.Unlimited;
+            }
             dailyLimits = padded;
         }
         var slots = (r.TimeSlots ?? new List<TimeSlotRecord>())

@@ -27,7 +27,10 @@ public sealed record Rule(
     public int DailyLimitForToday(DateTimeOffset localNow)
     {
         var day = (int)localNow.DateTime.DayOfWeek;
-        if (DailyLimitsPerDay is null || DailyLimitsPerDay.Count != 7) return 0;
+        // Liste absente/malformée : on considère "pas de limite configurée"
+        // (Unlimited), PAS "aucun écran" — sinon toute règle mal migrée ferme
+        // la semaine (issue #9).
+        if (DailyLimitsPerDay is null || DailyLimitsPerDay.Count != 7) return PolicyEvaluator.Unlimited;
         return DailyLimitsPerDay[day];
     }
 

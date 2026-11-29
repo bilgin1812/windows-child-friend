@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using Contracts;
 
+
 namespace UserAgent.App;
 
 // Client Named Pipe. Une connexion persistante avec frame-delimiter 0x00.
@@ -39,7 +40,13 @@ public sealed class IpcClient : IAsyncDisposable
             if (_pipe is null || !_pipe.IsConnected)
             {
                 _pipe?.Dispose();
-                _pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                // TokenImpersonationLevel.Impersonation requis pour que
+                // RunAsClient côté serveur puisse résoudre l'identité (issue #10).
+                _pipe = new NamedPipeClientStream(
+                    ".", PipeName,
+                    PipeDirection.InOut,
+                    PipeOptions.Asynchronous,
+                    TokenImpersonationLevel.Impersonation);
                 await _pipe.ConnectAsync(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
             }
 

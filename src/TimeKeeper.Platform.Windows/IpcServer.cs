@@ -104,14 +104,10 @@ public sealed class IpcServer
     {
         using var _ = pipe;
 
-        var resolved = PipeClientIdentity.TryResolve(pipe);
-        if (resolved is null)
-        {
-            _logger.LogWarning("IPC: could not resolve client identity, closing connection");
-            return;
-        }
-        _logger.LogDebug("IPC: client connected sid={Sid} name={Name} session={Session} admin={Admin}",
-            resolved.UserSid, resolved.UserName, resolved.SessionId, resolved.IsAdministrator);
+        // Résolution différée (issue #10 cause 2): ImpersonateNamedPipeClient
+        // exige qu'au moins une frame ait été lue, sinon RunAsClient échoue
+        // systématiquement et on retombe sur le fallback OpenProcessToken.
+        PipeClientIdentity.ResolvedClient? resolved = null;
 
         var buffer = new MemoryStream();
         var tmp = new byte[4096];
@@ -128,6 +124,19 @@ public sealed class IpcServer
                     {
                         var frame = buffer.ToArray();
                         buffer.SetLength(0);
+
+                        if (resolved is null)
+                        {
+                            resolved = PipeClientIdentity.TryResolve(pipe);
+                            if (resolved is null)
+                            {
+                                _logger.LogWarning("IPC: could not resolve client identity after first frame, closing connection");
+                                return;
+                            }
+                            _logger.LogDebug("IPC: client resolved sid={Sid} name={Name} session={Session} admin={Admin}",
+                                resolved.UserSid, resolved.UserName, resolved.SessionId, resolved.IsAdministrator);
+                        }
+
                         var response = await ProcessFrameAsync(frame, resolved).ConfigureAwait(false);
                         var payload = JsonSerializer.SerializeToUtf8Bytes(response, Json);
                         await pipe.WriteAsync(payload, ct).ConfigureAwait(false);

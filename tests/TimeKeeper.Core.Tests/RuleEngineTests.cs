@@ -75,13 +75,37 @@ public sealed class RuleEngineTests
     }
 
     [Fact]
-    public void Evaluate_WithinBudget_WhenDayLimitIsZero()
+    public void Evaluate_Enforce_WhenDayLimitIsZero()
     {
-        // Lundi = DayOfWeek.Monday = 1. Limite = 0 pour lundi => inactive.
-        var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 9999) };
+        // Issue #9: lundi=0 veut dire "aucun écran lundi", pas "illimité".
+        var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 0) };
         var rule = MakeRule(dailyLimitsPerDay: new[] { 60, 0, 60, 60, 60, 60, 60 });
         var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
+        Assert.Equal(PolicyPhase.Enforce, v.Phase);
+    }
+
+    [Fact]
+    public void Evaluate_WithinBudget_WhenDayLimitIsUnlimited()
+    {
+        var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 9999) };
+        var rule = MakeRule(dailyLimitsPerDay: new[] { 60, PolicyEvaluator.Unlimited, 60, 60, 60, 60, 60 });
+        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
         Assert.Equal(PolicyPhase.WithinBudget, v.Phase);
+    }
+
+    [Fact]
+    public void Evaluate_BonusOnZeroDay_OpensExactlyBonusMinutes()
+    {
+        // Jour fermé (0) + bonus 30 min: on peut consommer 30 min, pas plus.
+        var rule = MakeRule(dailyLimitsPerDay: new[] { 60, 0, 60, 60, 60, 60, 60 });
+        var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 10 * 60) };
+        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule, bonusMinutesForToday: 30);
+        Assert.Equal(PolicyPhase.WithinBudget, v.Phase);
+        Assert.Equal(30, v.DailyLimitMinutes);
+
+        var over = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 35 * 60) };
+        var v2 = _sut.Evaluate(over, Array.Empty<AppCategory>(), rule, bonusMinutesForToday: 30);
+        Assert.Equal(PolicyPhase.Enforce, v2.Phase);
     }
 
     [Fact]

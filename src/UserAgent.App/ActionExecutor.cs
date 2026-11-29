@@ -82,14 +82,24 @@ public sealed class ActionExecutor
 
             case EndActionType.CloseApps:
             default:
-                await _dispatcher.InvokeAsync(async () =>
+                // Dispatcher.InvokeAsync(Action) considère la lambda async comme
+                // un async void et rend la main dès le premier await — l'ACK
+                // partait avant le countdown et le CloseAppsNow (issue #13).
+                // On passe par Func<Task> + Unwrap pour attendre le travail réel.
+                await _dispatcher.InvokeAsync(new Func<Task>(async () =>
                 {
                     var countdown = new CountdownWindow(action.Seconds, action.Reason);
                     countdown.Show();
-                    await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, action.Seconds)), ct).ConfigureAwait(false);
-                    CloseAppsNow();
-                    countdown.Close();
-                });
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, action.Seconds)), ct).ConfigureAwait(true);
+                        CloseAppsNow();
+                    }
+                    finally
+                    {
+                        countdown.Close();
+                    }
+                })).Task.Unwrap().ConfigureAwait(false);
                 await SendAckAsync(action.Type, true, null, ct).ConfigureAwait(false);
                 break;
         }

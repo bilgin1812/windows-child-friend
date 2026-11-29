@@ -58,11 +58,33 @@ public sealed class PolicyEvaluatorTests
     }
 
     [Fact]
-    public void WithinBudget_WhenBothLimitsZero()
+    public void Enforce_WhenDailyLimitIsZero()
+    {
+        // Issue #9: 0 min = "aucun écran autorisé aujourd'hui", pas "illimité".
+        var phase = _sut.EvaluatePhase(
+            dayConsumedSeconds: 0, dailyLimitMinutes: 0,
+            slotConsumedSeconds: 0, slotLimitMinutes: PolicyEvaluator.Unlimited,
+            warningThresholdSeconds: 300);
+        Assert.Equal(PolicyPhase.Enforce, phase);
+    }
+
+    [Fact]
+    public void Enforce_WhenSlotLimitIsZero()
     {
         var phase = _sut.EvaluatePhase(
-            dayConsumedSeconds: 9999, dailyLimitMinutes: 0,
-            slotConsumedSeconds: 9999, slotLimitMinutes: 0,
+            dayConsumedSeconds: 0, dailyLimitMinutes: PolicyEvaluator.Unlimited,
+            slotConsumedSeconds: 0, slotLimitMinutes: 0,
+            warningThresholdSeconds: 300);
+        Assert.Equal(PolicyPhase.Enforce, phase);
+    }
+
+    [Fact]
+    public void WithinBudget_WhenBothLimitsUnlimited()
+    {
+        // -1 = pas de limite configurée.
+        var phase = _sut.EvaluatePhase(
+            dayConsumedSeconds: 9999, dailyLimitMinutes: PolicyEvaluator.Unlimited,
+            slotConsumedSeconds: 9999, slotLimitMinutes: PolicyEvaluator.Unlimited,
             warningThresholdSeconds: 300);
         Assert.Equal(PolicyPhase.WithinBudget, phase);
     }
