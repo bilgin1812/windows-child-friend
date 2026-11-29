@@ -35,15 +35,29 @@ Tout l'autorité passe par IPC Named Pipes local (`\\.\pipe\windows-child-friend
 
 ## Install
 
-Clone, build, install en une commande (PowerShell admin, à la racine du repo) :
+**Le plus simple** — à la racine du repo, double-clique sur :
 
-```powershell
-.\installer\install.ps1
+```text
+run-installer.cmd
 ```
 
-Le script publie les 3 projets (`dotnet publish`), copie dans `%ProgramFiles%\windows-child-friend\`, enregistre le service via `sc.exe`, ajoute UserAgent à `HKLM Run`, et place un raccourci "windows-child-friend — Parent" dans le menu Démarrer.
+Ce script `.cmd` construit l'installer `.exe`, puis le lance avec élévation UAC automatique. L'installer :
+
+1. Publie les 3 projets (Service, UserAgent, ParentConfig).
+2. Copie les binaires dans `%ProgramFiles%\windows-child-friend\`.
+3. Enregistre `windows-child-friend TimeKeeper` comme service Windows auto-start.
+4. Ajoute UserAgent à `HKLM Run` pour démarrer dans chaque session utilisateur.
+5. Place un raccourci "windows-child-friend - Parent" dans le menu Démarrer.
+6. Démarre le service et lance ParentConfig.
 
 Au premier lancement de ParentConfig : création du PIN (bootstrap first-run).
+
+### Alternative PowerShell (si tu préfères)
+
+```powershell
+# PowerShell admin, à la racine du repo
+.\installer\install.ps1
+```
 
 ### Désinstallation
 

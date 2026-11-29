@@ -4,7 +4,8 @@
         Title="windows-child-friend"
         Height="720" Width="1080"
         WindowStartupLocation="CenterScreen"
-        Background="#f4f6fa">
+        Background="#f4f6fa"
+        Icon="icon.ico">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
