@@ -1,9 +1,9 @@
 <#
-  install.ps1 — windows-child-friend
-  Lancer depuis une console PowerShell *admin* à la racine du repo :
+  install.ps1 - windows-child-friend
+  Lancer depuis une console PowerShell *admin* a la racine du repo :
       PS> .\installer\install.ps1
   Publie les projets en release, copie dans %ProgramFiles%\windows-child-friend\,
-  enregistre le service TimeKeeper, et ajoute UserAgent à HKLM Run.
+  enregistre le service TimeKeeper, et ajoute UserAgent a HKLM Run.
 #>
 [CmdletBinding()]
 param(
@@ -21,11 +21,11 @@ function Test-Admin {
 }
 
 if (-not (Test-Admin)) {
-    Write-Error "Ce script doit être lancé en tant qu'administrateur."
+    Write-Error "Ce script doit etre lance en tant qu'administrateur."
     exit 1
 }
 
-Write-Host "windows-child-friend — installation" -ForegroundColor Cyan
+Write-Host "windows-child-friend - installation" -ForegroundColor Cyan
 Write-Host "Repo    : $RepoRoot"
 Write-Host "Install : $InstallDir"
 Write-Host ""
@@ -43,21 +43,21 @@ if (-not $SkipBuild) {
 
 $servicePath = Join-Path $InstallDir "Service\TimeKeeper.Service.exe"
 if (-not (Test-Path $servicePath)) {
-    Write-Error "Le service n'a pas été publié : $servicePath introuvable. Relance sans -SkipBuild."
+    Write-Error "Le service n'a pas ete publie : $servicePath introuvable. Relance sans -SkipBuild."
     exit 1
 }
 
 Write-Host "4. Enregistrement du Service Windows '$ServiceName' ..."
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing) {
-    Write-Host "   Service existant détecté, on l'arrête et le réenregistre."
+    Write-Host "   Service existant detecte, on l'arrete et le reenregistre."
     try { Stop-Service -Name $ServiceName -Force -ErrorAction Stop } catch { }
     sc.exe delete "$ServiceName" | Out-Null
     Start-Sleep -Seconds 1
 }
 sc.exe create "$ServiceName" binPath= "`"$servicePath`"" start= auto | Out-Null
-sc.exe description "$ServiceName" "windows-child-friend TimeKeeper — contrôle local du temps d'écran" | Out-Null
-Write-Host "5. Démarrage du service ..."
+sc.exe description "$ServiceName" "windows-child-friend TimeKeeper - controle local du temps d ecran" | Out-Null
+Write-Host "5. Demarrage du service ..."
 Start-Service -Name $ServiceName
 Start-Sleep -Seconds 1
 
@@ -66,9 +66,9 @@ $runKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 $userAgentExe = Join-Path $InstallDir "UserAgent\UserAgent.App.exe"
 Set-ItemProperty -Path $runKey -Name "windows-child-friend UserAgent" -Value "`"$userAgentExe`""
 
-Write-Host "7. Raccourci ParentConfig dans le menu Démarrer (All Users) ..."
+Write-Host "7. Raccourci ParentConfig dans le menu Demarrer (All Users) ..."
 $startMenu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
-$shortcut = Join-Path $startMenu "windows-child-friend — Parent.lnk"
+$shortcut = Join-Path $startMenu "windows-child-friend - Parent.lnk"
 $parentExe = Join-Path $InstallDir "ParentConfig\ParentConfig.App.exe"
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut($shortcut)
@@ -80,9 +80,9 @@ $lnk.Save()
 Write-Host ""
 Write-Host "Installation OK." -ForegroundColor Green
 Write-Host ""
-Write-Host "Prochaines étapes :"
-Write-Host "  - Lance 'windows-child-friend — Parent' depuis le menu Démarrer : à la 1re ouverture tu choisis le PIN."
-Write-Host "  - Demande à chaque enfant de se déconnecter et de se reconnecter pour que le UserAgent démarre dans sa session."
+Write-Host "Prochaines etapes :"
+Write-Host "  - Lance 'windows-child-friend - Parent' depuis le menu Demarrer : a la 1re ouverture tu choisis le PIN."
+Write-Host "  - Demande a chaque enfant de se deconnecter et de se reconnecter pour que le UserAgent demarre dans sa session."
 Write-Host "  - Les logs du service sont dans %ProgramData%\windows-child-friend\logs\ ; ceux du UserAgent dans %LocalAppData%\windows-child-friend\useragent.log"
 Write-Host ""
-Write-Host "Prérequis documenté AD-14 : chaque enfant doit être un compte Windows *Standard* (non-admin)."
+Write-Host "Prerequis documente AD-14 : chaque enfant doit etre un compte Windows *Standard* (non-admin)."
