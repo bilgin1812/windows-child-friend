@@ -105,27 +105,50 @@ public sealed class ActionExecutor
         }
     }
 
+    // Shell Windows, process système, apps outil parental: ne jamais fermer.
+    // Sinon la barre des tâches/menu Démarrer disparaît et l'enfant croit à une
+    // panne (issue #14).
+    private static readonly HashSet<string> NeverClose = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer", "dwm", "csrss", "winlogon", "sihost", "taskhostw", "svchost",
+        "ApplicationFrameHost", "ShellExperienceHost", "StartMenuExperienceHost",
+        "SystemSettings", "LockApp", "TextInputHost", "SearchHost", "RuntimeBroker",
+        "ParentConfig.App", "UserAgent.App",
+    };
+
     private void CloseAppsNow()
     {
-        // MVP : ferme toutes les process user avec une MainWindowHandle non nulle,
-        // sauf celui-ci et les process système.
-        var me = Process.GetCurrentProcess().Id;
+        // Issue #14: safelist + grâce pour sauvegarder, pas de tree-kill.
+        var mySession = Process.GetCurrentProcess().SessionId;
+        var targets = new List<Process>();
         foreach (var p in Process.GetProcesses())
         {
-            if (p.Id == me) continue;
-            if (p.SessionId != Process.GetCurrentProcess().SessionId) continue;
             try
             {
+                if (p.SessionId != mySession) continue;
                 if (p.MainWindowHandle == IntPtr.Zero) continue;
-                if (!p.CloseMainWindow())
-                {
-                    p.Kill(entireProcessTree: true);
-                }
+                if (NeverClose.Contains(p.ProcessName)) continue;
+                targets.Add(p);
             }
-            catch
+            catch { /* ignore access denied etc. */ }
+        }
+
+        // 1er passage: demander poliment la fermeture (l'app peut proposer "Enregistrer?").
+        foreach (var p in targets) { try { p.CloseMainWindow(); } catch { } }
+
+        // Grâce 10 s pour laisser l'utilisateur sauver son travail. Le countdown
+        // d'ACTION_ENFORCE a déjà averti avant.
+        Thread.Sleep(TimeSpan.FromSeconds(10));
+
+        // 2e passage: tuer ce qui est encore là, MAIS sans entireProcessTree —
+        // éviter d'emporter des processus enfants non concernés par la règle.
+        foreach (var p in targets)
+        {
+            try
             {
-                // ignore : process déjà parti ou protégé
+                if (!p.HasExited) p.Kill(entireProcessTree: false);
             }
+            catch { /* ignore */ }
         }
     }
 

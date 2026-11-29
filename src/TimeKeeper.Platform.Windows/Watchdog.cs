@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 namespace TimeKeeper.Platform.Windows;
@@ -28,6 +29,8 @@ public sealed class Watchdog
 
     private readonly ConcurrentDictionary<int, SessionHealth> _health = new();
     private readonly ConcurrentDictionary<int, DateTimeOffset> _lastProactiveSpawn = new();
+    private readonly ConcurrentDictionary<int, int> _proactiveSpawnStreak = new();
+    private readonly ConcurrentDictionary<int, bool> _warnedIpcStuck = new();
 
     public Watchdog(ILogger<Watchdog> logger, ActiveSessionsRegistry registry, SqliteStore store, string? userAgentExePath)
     {
@@ -43,6 +46,36 @@ public sealed class Watchdog
             sessionId,
             _ => new SessionHealth(nowUtc, Array.Empty<DateTimeOffset>()),
             (_, old) => old with { LastHeartbeatUtc = nowUtc });
+        // Un heartbeat réinitialise le streak de spawns proactifs — issue #8.
+        _proactiveSpawnStreak.TryRemove(sessionId, out _);
+        _warnedIpcStuck.TryRemove(sessionId, out _);
+    }
+
+    // Issue #8: un process UserAgent.App existe-t-il déjà dans cette session ?
+    // Permet de distinguer "agent mort" (spawn justifié) de "agent vivant mais
+    // IPC cassé" (spawn inutile, boucle infinie dans l'ancien code).
+    private static bool IsAgentAliveInSession(int sessionId)
+    {
+        foreach (var p in Process.GetProcessesByName("UserAgent.App"))
+        {
+            try
+            {
+                if (p.SessionId == sessionId) return true;
+            }
+            catch { /* process disparu entre l'énumération et l'accès */ }
+            finally { p.Dispose(); }
+        }
+        return false;
+    }
+
+    // Backoff exponentiel pour les spawns proactifs — 30 s, 1 min, 2 min…
+    // plafonné à 15 min — au lieu d'un cooldown fixe.
+    private static int ProactiveCooldownSeconds(int streak)
+    {
+        var baseS = ProactiveSpawnCooldownSeconds;
+        var maxS = 15 * 60;
+        var mult = (long)Math.Pow(2, Math.Min(streak, 5));
+        return (int)Math.Min(baseS * mult, maxS);
     }
 
     public void Tick(DateTimeOffset nowUtc)
@@ -121,17 +154,33 @@ public sealed class Watchdog
                 && (nowUtc - h.LastHeartbeatUtc).TotalSeconds < (MaxMissedHeartbeats + 1) * HeartbeatIntervalSeconds;
             if (hasRecentHeartbeat) continue;
 
-            // Un spawn proactif recent ? Cooldown pour eviter de spawn en boucle.
+            // Issue #8: si un process UserAgent.App tourne déjà dans la session,
+            // c'est une panne IPC — pas la peine de spawn (le mutex mono-instance
+            // tuerait le nouveau process immédiatement). On alerte une fois.
+            if (IsAgentAliveInSession(sessionId))
+            {
+                if (_warnedIpcStuck.TryAdd(sessionId, true))
+                {
+                    _logger.LogWarning(
+                        "UserAgent vivant en session {SessionId} (user={Sid}) mais pas de heartbeat — probleme IPC, pas un crash. Spawn supprime.",
+                        sessionId, userSid);
+                }
+                continue;
+            }
+
+            var streak = _proactiveSpawnStreak.GetOrAdd(sessionId, 0);
+            var cooldown = ProactiveCooldownSeconds(streak);
             if (_lastProactiveSpawn.TryGetValue(sessionId, out var lastSpawn)
-                && (nowUtc - lastSpawn).TotalSeconds < ProactiveSpawnCooldownSeconds)
+                && (nowUtc - lastSpawn).TotalSeconds < cooldown)
             {
                 continue;
             }
 
             _logger.LogInformation(
-                "Enfant {Sid} detecte dans session {SessionId} sans UserAgent actif, spawn proactif",
-                userSid, sessionId);
+                "Enfant {Sid} detecte dans session {SessionId} sans UserAgent actif, spawn proactif (streak={Streak}, next cooldown={Cooldown}s)",
+                userSid, sessionId, streak, cooldown);
             _lastProactiveSpawn[sessionId] = nowUtc;
+            _proactiveSpawnStreak[sessionId] = streak + 1;
             _ = TryRespawn(sessionId);
         }
     }

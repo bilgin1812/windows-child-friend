@@ -115,7 +115,7 @@ public sealed class SqliteStore : IDisposable
                 end_action_default TEXT NOT NULL DEFAULT 'CloseApps'
             );
             INSERT OR IGNORE INTO parent_config (id, pin_hash, created_at_utc, end_action_default)
-                VALUES (1, NULL, '2026-01-01T00:00:00Z', 'CloseApps');
+                VALUES (1, NULL, $now, 'CloseApps');
 
             CREATE TABLE IF NOT EXISTS child (
                 user_sid TEXT PRIMARY KEY,
@@ -159,6 +159,7 @@ public sealed class SqliteStore : IDisposable
             );
             CREATE INDEX IF NOT EXISTS idx_fg_user_date ON foreground_event (user_sid, started_at_utc);
         ";
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
         tx.Commit();
     }
@@ -308,13 +309,21 @@ public sealed class SqliteStore : IDisposable
 
     // --- Children ---
 
+    // Issue #5: ne pas écraser le display_name par le SID. Les chemins agent
+    // (HandleForegroundEvent, HandleSessionStarted) appellent EnsureChild avec
+    // le SID comme nom faute de mieux; si une entrée existe avec un vrai nom,
+    // on le conserve.
     public void EnsureChild(string userSid, string displayName)
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"INSERT INTO child (user_sid, display_name, created_at_utc)
                             VALUES ($sid, $name, $now)
-                            ON CONFLICT(user_sid) DO UPDATE SET display_name = excluded.display_name";
+                            ON CONFLICT(user_sid) DO UPDATE SET
+                                display_name = CASE
+                                    WHEN excluded.display_name = excluded.user_sid THEN child.display_name
+                                    ELSE excluded.display_name
+                                END";
         cmd.Parameters.AddWithValue("$sid", userSid);
         cmd.Parameters.AddWithValue("$name", displayName);
         cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
