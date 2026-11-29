@@ -115,6 +115,7 @@ public sealed class RuleEditor : StackPanel
         _actionBox.Items.Add("Fermeture gracieuse des apps");
         _actionBox.Items.Add("Verrouillage de la session (lockscreen)");
         _actionBox.Items.Add("Écran plein bloquant (overlay)");
+        _actionBox.Items.Add("Message rigolo (sans blocage)");
         _actionBox.SelectedIndex = (int)(rule?.EndAction ?? 0);
         var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 0) };
         actionRow.Children.Add(new TextBlock { Text = "Action en fin de limite ", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });

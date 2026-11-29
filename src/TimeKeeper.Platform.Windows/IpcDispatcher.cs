@@ -57,6 +57,7 @@ public sealed class IpcDispatcher
                 IpcMessageTypes.SessionStarted => Task.FromResult(HandleSessionStarted(sender)),
                 IpcMessageTypes.SessionEnded => Task.FromResult(HandleSessionEnded(sender)),
                 IpcMessageTypes.ActionAck => Task.FromResult(HandleActionAck(sender, payload)),
+                IpcMessageTypes.ForcePause => Task.FromResult(HandleForcePause(payload)),
                 IpcMessageTypes.GetHealth => Task.FromResult(HandleGetHealth()),
                 _ => Task.FromResult(new IpcResponse(false, ResultCode.UnknownCommand, $"Unknown type: {type}", null)),
             };
@@ -272,6 +273,39 @@ public sealed class IpcDispatcher
 
     private IpcResponse HandleGetHealth()
         => Ok(new GetHealthResult("0.1.0", _clock.UtcNow.UtcDateTime, _sessions.OnlineCount));
+
+    // Pause maintenant : emet une ACTION_ENFORCE immediate pour l'enfant,
+    // en utilisant l'EndAction defini dans sa regle active.
+    private IpcResponse HandleForcePause(JsonElement? payload)
+    {
+        var dto = Deserialize<ForcePausePayload>(payload) ?? throw new ArgumentException("payload required");
+        if (string.IsNullOrWhiteSpace(dto.UserSid)) return Err(ResultCode.InternalError, "UserSid requis");
+
+        var rule = _store.FindActiveRuleFor(dto.UserSid);
+        var action = rule is null ? EndAction.LockScreen : rule.EndAction;
+        var type = action switch
+        {
+            EndAction.LockScreen => EndActionType.LockScreen,
+            EndAction.Overlay => EndActionType.Overlay,
+            EndAction.FunMessage => EndActionType.FunMessage,
+            _ => EndActionType.CloseApps,
+        };
+        var grace = type == EndActionType.CloseApps ? 10 : 0;
+        var reason = string.IsNullOrWhiteSpace(dto.Reason) ? "Pause demandée par le parent" : dto.Reason;
+
+        var sessionIds = _sessions.OnlineSessionIdsForSid(dto.UserSid).ToList();
+        if (sessionIds.Count == 0)
+        {
+            _logger.LogWarning("ForcePause requested for {Sid} but no online session", dto.UserSid);
+            return Err(ResultCode.UnknownSession, "Cet enfant n'est pas connecté en ce moment.");
+        }
+        foreach (var sid in sessionIds)
+        {
+            _actions.Enqueue(sid, dto.UserSid, type, grace, reason);
+            _logger.LogInformation("ForcePause enqueued for session {Sid} user {User} action {Type}", sid, dto.UserSid, type);
+        }
+        return Ok(null);
+    }
 
     // Helper pour re-serialiser/désérialiser un payload typé.
     private sealed class SerializedPayload

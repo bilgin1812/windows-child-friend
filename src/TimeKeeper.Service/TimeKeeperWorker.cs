@@ -115,6 +115,7 @@ public sealed class TimeKeeperWorker : BackgroundService
     {
         EndAction.LockScreen => EndActionType.LockScreen,
         EndAction.Overlay => EndActionType.Overlay,
+        EndAction.FunMessage => EndActionType.FunMessage,
         _ => EndActionType.CloseApps,
     };
 }

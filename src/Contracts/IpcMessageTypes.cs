@@ -14,6 +14,7 @@ public static class IpcMessageTypes
     public const string UpsertAppCategory = "UpsertAppCategory";
     public const string GetConfig = "GetConfig";
     public const string AddChild = "AddChild";
+    public const string ForcePause = "ForcePause";
 
     // Client (ParentConfig) -> Service : état & historique
     public const string GetSummary = "GetSummary";

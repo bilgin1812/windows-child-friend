@@ -5,7 +5,7 @@ namespace TimeKeeper.Core;
 // de Contracts (qui est l'interop wire).
 
 public enum PolicyPhase { WithinBudget, Warning, Enforce }
-public enum EndAction { CloseApps, LockScreen, Overlay }
+public enum EndAction { CloseApps, LockScreen, Overlay, FunMessage }
 
 public sealed record DailyBudget(string UserSid, DateOnly DateUtc, int ConsumedMinutes, int LimitMinutes, string? RuleId);
 

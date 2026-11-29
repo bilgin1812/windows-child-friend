@@ -64,8 +64,11 @@ public sealed record PendingActionRecord(string Kind, EndActionType Type, int Se
 public sealed record SessionStartedPayload(DateTime StartedAtUtc);
 public sealed record SessionEndedPayload(DateTime EndedAtUtc);
 
+// --- ParentConfig -> Service : couper maintenant ---
+public sealed record ForcePausePayload(string UserSid, string Reason);
+
 // --- Service -> UserAgent : enforcement ---
-public enum EndActionType { CloseApps, LockScreen, Overlay }
+public enum EndActionType { CloseApps, LockScreen, Overlay, FunMessage }
 public sealed record ActionWarningPayload(EndActionType Type, int RemainingSeconds);
 public sealed record ActionEnforcePayload(EndActionType Type, int GraceSeconds, string Reason);
 public sealed record ActionAckPayload(EndActionType Type, bool Executed, string? Error);

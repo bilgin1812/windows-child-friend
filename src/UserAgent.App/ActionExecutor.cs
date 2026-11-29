@@ -68,6 +68,18 @@ public sealed class ActionExecutor
                 await SendAckAsync(action.Type, true, null, ct).ConfigureAwait(false);
                 break;
 
+            case EndActionType.FunMessage:
+                // Soft enforcement : fenetre non bloquante. L'enfant peut la fermer.
+                // Le service continuera a emettre des ACTION_ENFORCE tant que budget
+                // depasse, donc elle reapparaitra naturellement (nagging soft).
+                await _dispatcher.InvokeAsync(() =>
+                {
+                    var fun = new FunMessageWindow(action.Reason);
+                    fun.Show();
+                });
+                await SendAckAsync(action.Type, true, null, ct).ConfigureAwait(false);
+                break;
+
             case EndActionType.CloseApps:
             default:
                 await _dispatcher.InvokeAsync(async () =>

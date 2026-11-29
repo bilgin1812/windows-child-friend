@@ -20,30 +20,102 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _ipc = ipc;
+
+        // Taille initiale adaptée à l'écran — jamais plus grand que la WorkArea.
+        var wa = SystemParameters.WorkArea;
+        Width = Math.Min(1280, Math.Max(MinWidth, wa.Width * 0.9));
+        Height = Math.Min(900, Math.Max(MinHeight, wa.Height * 0.9));
+
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _refreshTimer.Tick += async (_, _) => await RefreshAsync();
-        Loaded += async (_, _) => { await RefreshAsync(); _refreshTimer.Start(); };
+        Loaded += async (_, _) =>
+        {
+            await LoadConfigAsync();
+            await RefreshAsync();
+            _refreshTimer.Start();
+        };
         Closed += (_, _) => _refreshTimer.Stop();
     }
 
+    // Auto-refresh tick : ne touche PAS Apps ni Rules pour ne pas écraser la
+    // saisie en cours de l'utilisateur. Met à jour Vue d'ensemble + statut service.
     private async Task RefreshAsync()
     {
         try
         {
-            StatusText.Text = "Chargement…";
-            _config = await _ipc.SendTypedAsync<ConfigResult>(IpcMessageTypes.GetConfig, null);
             _summary = await _ipc.SendTypedAsync<SummaryResult>(
                 IpcMessageTypes.GetSummary, new GetSummaryPayload(null, SummaryPeriod.Today));
             _sessions = await _ipc.SendTypedAsync<GetActiveSessionsResult>(
                 IpcMessageTypes.GetActiveSessions, new GetActiveSessionsPayload());
             RenderOverview();
-            RenderApps();
-            RenderRules();
+            SetServiceStatus(true);
             StatusText.Text = $"Mis à jour à {DateTime.Now:HH:mm:ss}";
         }
         catch (Exception ex)
         {
+            SetServiceStatus(false);
             StatusText.Text = $"Service indisponible : {ex.Message}";
+        }
+    }
+
+    // Charge/recharge la config complete : enfants, règles, catégories apps.
+    // Appelé à l'ouverture, après save de règle, après add child, ou via Recharger.
+    private async Task LoadConfigAsync()
+    {
+        try
+        {
+            StatusText.Text = "Chargement de la configuration…";
+            _config = await _ipc.SendTypedAsync<ConfigResult>(IpcMessageTypes.GetConfig, null);
+            RenderApps();
+            RenderRules();
+            SetServiceStatus(true);
+            StatusText.Text = $"Configuration chargée à {DateTime.Now:HH:mm:ss}";
+        }
+        catch (Exception ex)
+        {
+            SetServiceStatus(false);
+            StatusText.Text = $"Service indisponible : {ex.Message}";
+        }
+    }
+
+    private void SetServiceStatus(bool ok)
+    {
+        ServiceStatusDot.Fill = ok
+            ? new SolidColorBrush(Color.FromRgb(0x2a, 0xa1, 0x4a))   // vert
+            : new SolidColorBrush(Color.FromRgb(0xd1, 0x34, 0x38));  // rouge
+        ServiceStatusText.Text = ok ? "Service connecté" : "Service déconnecté";
+    }
+
+    private async void OnManualReloadClick(object sender, RoutedEventArgs e)
+    {
+        await LoadConfigAsync();
+        await RefreshAsync();
+    }
+
+    private async void OnForcePauseClick(string userSid, string displayName)
+    {
+        try
+        {
+            StatusText.Text = $"Envoi de la demande pour {displayName}…";
+            var resp = await _ipc.SendAsync(
+                IpcMessageTypes.ForcePause,
+                new ForcePausePayload(userSid, $"Pause demandée par le parent pour {displayName}"));
+            if (resp.Ok)
+            {
+                StatusText.Text = $"Pause demandée pour {displayName}.";
+            }
+            else
+            {
+                StatusText.Text = resp.Code switch
+                {
+                    ResultCode.UnknownSession => $"{displayName} n'est pas connecté en ce moment.",
+                    _ => resp.Message ?? "Erreur inconnue.",
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Erreur : {ex.Message}";
         }
     }
 
@@ -103,16 +175,39 @@ public partial class MainWindow : Window
         }
     }
 
-    private static Border BuildChildCard(SummaryChild child)
+    private Border BuildChildCard(SummaryChild child)
     {
         var limit = child.MinutesLimit > 0 ? child.MinutesLimit : 60;
         var percent = Math.Clamp(child.MinutesConsumed * 100.0 / Math.Max(1, limit), 0, 100);
+
+        var headerRow = new Grid();
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var header = new TextBlock
         {
             Text = child.DisplayName,
             FontSize = 18, FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
         };
+        Grid.SetColumn(header, 0);
+        headerRow.Children.Add(header);
+
+        var pauseBtn = new Button
+        {
+            Content = "⏸ Couper maintenant",
+            Padding = new Thickness(12, 6, 12, 6),
+            Background = new SolidColorBrush(Color.FromRgb(0xff, 0xf4, 0xe5)),
+            Foreground = new SolidColorBrush(Color.FromRgb(0xc5, 0x54, 0x0b)),
+            BorderThickness = new Thickness(0),
+            FontSize = 12,
+            Cursor = System.Windows.Input.Cursors.Hand,
+        };
+        var sid = child.UserSid;
+        var display = child.DisplayName;
+        pauseBtn.Click += (_, _) => OnForcePauseClick(sid, display);
+        Grid.SetColumn(pauseBtn, 1);
+        headerRow.Children.Add(pauseBtn);
         var consumed = new TextBlock
         {
             Text = $"Consommé : {child.MinutesConsumed} / {limit} min ({percent:F0} %)",
@@ -146,7 +241,7 @@ public partial class MainWindow : Window
         }
 
         var stack = new StackPanel();
-        stack.Children.Add(header);
+        stack.Children.Add(headerRow);
         stack.Children.Add(consumed);
         stack.Children.Add(bar);
         stack.Children.Add(apps);
@@ -229,6 +324,7 @@ public partial class MainWindow : Window
         if (ok == true)
         {
             StatusText.Text = "Enfant ajoute.";
+            await LoadConfigAsync();
             await RefreshAsync();
         }
     }
@@ -236,7 +332,7 @@ public partial class MainWindow : Window
     private Border BuildRuleCard(ChildRecord child, RuleRecord? rule)
     {
         var editor = new RuleEditor(_ipc, child, rule);
-        editor.Saved += async (_, _) => await RefreshAsync();
+        editor.Saved += async (_, _) => { await LoadConfigAsync(); await RefreshAsync(); };
         return new Border
         {
             Background = Brushes.White,
