@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Threading;
 
 namespace ParentConfig.App;
 
@@ -6,21 +7,15 @@ public partial class App : Application
 {
     private IpcClient? _ipc;
 
-    protected override async void OnStartup(StartupEventArgs e)
+    protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        _ipc = new IpcClient();
 
-        try
-        {
-            // Attente connexion service (idempotent). Si le service n'est pas là,
-            // on affiche quand même la fenêtre de login qui affichera l'erreur.
-            await _ipc.SendAsync(Contracts.IpcMessageTypes.GetHealth, null);
-        }
-        catch
-        {
-            // ignore — géré dans la fenêtre
-        }
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+
+        _ipc = new IpcClient();
 
         var login = new LoginWindow(_ipc);
         var ok = login.ShowDialog();
@@ -39,5 +34,32 @@ public partial class App : Application
     {
         try { _ipc?.DisposeAsync().AsTask().Wait(1000); } catch { /* ignore */ }
         base.OnExit(e);
+    }
+
+    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        MessageBox.Show(
+            $"Erreur inattendue:\n\n{e.Exception}",
+            "windows-child-friend - ParentConfig",
+            MessageBoxButton.OK, MessageBoxImage.Error);
+        e.Handled = true;
+    }
+
+    private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+    {
+        MessageBox.Show(
+            $"Erreur fatale (AppDomain):\n\n{e.ExceptionObject}",
+            "windows-child-friend - ParentConfig",
+            MessageBoxButton.OK, MessageBoxImage.Error);
+    }
+
+    private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        e.SetObserved();
+        Dispatcher.Invoke(() =>
+            MessageBox.Show(
+                $"Erreur asynchrone non observee:\n\n{e.Exception}",
+                "windows-child-friend - ParentConfig",
+                MessageBoxButton.OK, MessageBoxImage.Warning));
     }
 }

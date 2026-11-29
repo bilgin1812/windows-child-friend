@@ -7,6 +7,7 @@ public partial class LoginWindow : Window
 {
     private readonly IpcClient _ipc;
     private bool _firstRun;
+    private bool _serviceReachable;
 
     public LoginWindow(IpcClient ipc)
     {
@@ -19,22 +20,39 @@ public partial class LoginWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        var config = await _ipc.SendTypedAsync<ConfigResult>(IpcMessageTypes.GetConfig, null);
-        _firstRun = config is not null && !config.PinConfigured;
-        if (_firstRun)
+        try
         {
-            PromptText.Text = "Première utilisation — choisis un PIN (au moins 4 chiffres).";
-            SubmitButton.Content = "Créer le PIN";
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var config = await _ipc.SendTypedAsync<ConfigResult>(IpcMessageTypes.GetConfig, null, cts.Token);
+            _serviceReachable = true;
+            _firstRun = config is not null && !config.PinConfigured;
+            if (_firstRun)
+            {
+                PromptText.Text = "Premiere utilisation - choisis un PIN (au moins 4 chiffres).";
+                SubmitButton.Content = "Creer le PIN";
+            }
+        }
+        catch (Exception ex)
+        {
+            _serviceReachable = false;
+            PromptText.Text = "Service non joignable - impossible de valider le PIN";
+            ErrorText.Text = $"Erreur : {ex.Message}\n\n" +
+                             "Le service Windows 'windows-child-friend TimeKeeper' n'est pas en cours. " +
+                             "Verifie avec :\n  Get-Service 'windows-child-friend TimeKeeper'";
+            SubmitButton.IsEnabled = false;
+            PinBox.IsEnabled = false;
         }
     }
 
     private async void OnSubmit(object sender, RoutedEventArgs e)
     {
+        if (!_serviceReachable) return;
+
         var pin = PinBox.Password;
         ErrorText.Text = string.Empty;
         if (string.IsNullOrWhiteSpace(pin) || pin.Length < 4)
         {
-            ErrorText.Text = "Le PIN doit faire au moins 4 caractères.";
+            ErrorText.Text = "Le PIN doit faire au moins 4 caracteres.";
             return;
         }
 
@@ -56,7 +74,7 @@ public partial class LoginWindow : Window
             {
                 ResultCode.PinInvalid => "Code PIN incorrect.",
                 ResultCode.PinLockedOut => "Trop de tentatives. Patiente 1 minute.",
-                ResultCode.Unauthorized => resp.Message ?? "Accès refusé.",
+                ResultCode.Unauthorized => resp.Message ?? "Acces refuse.",
                 _ => resp.Message ?? "Erreur inconnue.",
             };
         }
