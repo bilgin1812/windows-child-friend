@@ -12,14 +12,16 @@ public sealed record ChangePinPayload(string OldPin, string NewPin);
 public sealed record AddChildPayload(string UserSid, string DisplayName);
 
 // --- ParentConfig -> Service : règles ---
+// DailyLimitsPerDay : 7 entrees, index 0 = Dimanche ... 6 = Samedi
+// TimeSlots : plafonds separes par tranche horaire (0..24), ordonnes, disjoints.
+public sealed record TimeSlotRecord(int StartHour, int EndHour, int MaxMinutes);
 public sealed record RuleRecord(
-    string? RuleId,          // null à la création, assigné par le service (AD-17)
+    string? RuleId,
     string UserSid,
     string Name,
-    int DailyLimitMinutes,
-    int SessionLimitMinutes,
     int WarningThresholdSeconds,
-    string DaysMask,         // 7 chars 0/1, dimanche...samedi
+    IReadOnlyList<int> DailyLimitsPerDay,
+    IReadOnlyList<TimeSlotRecord> TimeSlots,
     EndActionType EndAction);
 public sealed record UpsertRulePayload(RuleRecord Rule);
 public sealed record DeleteRulePayload(string RuleId);

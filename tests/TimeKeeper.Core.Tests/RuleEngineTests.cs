@@ -6,7 +6,7 @@ public sealed class RuleEngineTests
 {
     private sealed class FakeClock : IClock
     {
-        public DateTimeOffset UtcNow { get; set; } = new(2026, 11, 29, 10, 0, 0, TimeSpan.Zero);
+        public DateTimeOffset UtcNow { get; set; } = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
         public long MonotonicTicks { get; set; } = 1000;
         public int MonotonicTicksPerSecond => 1000;
     }
@@ -19,8 +19,19 @@ public sealed class RuleEngineTests
         _sut = new RuleEngine(new BudgetCalculator(_clock), new PolicyEvaluator(), _clock);
     }
 
-    private static Rule RuleWith(int dailyMin, EndAction act = EndAction.CloseApps, string days = "1111111")
-        => new("r1", "sid", "r", dailyMin, 0, 300, days, act);
+    private static Rule MakeRule(
+        int[]? dailyLimitsPerDay = null,
+        TimeSlot[]? slots = null,
+        EndAction act = EndAction.CloseApps,
+        int warningSec = 300)
+    {
+        return new Rule(
+            "r1", "sid", "test-rule",
+            warningSec,
+            dailyLimitsPerDay ?? new[] { 60, 60, 60, 60, 60, 60, 60 },
+            slots ?? Array.Empty<TimeSlot>(),
+            act);
+    }
 
     [Fact]
     public void FilterCounted_ExcludesUncountedApps()
@@ -30,10 +41,7 @@ public sealed class RuleEngineTests
             new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 600),
             new ForegroundSample("sid", "word.exe",  _clock.UtcNow, 900),
         };
-        var categories = new[]
-        {
-            new AppCategory("sid", "word.exe", Counted: false),
-        };
+        var categories = new[] { new AppCategory("sid", "word.exe", Counted: false) };
         var counted = RuleEngine.FilterCounted(samples, categories, "sid").ToList();
         Assert.Single(counted);
         Assert.Equal("chrome.exe", counted[0].ExecutableName);
@@ -48,38 +56,59 @@ public sealed class RuleEngineTests
     }
 
     [Fact]
-    public void Evaluate_ReturnsWithinBudget_WhenUnderLimit()
+    public void Evaluate_WithinBudget_WhenUnderDailyLimit()
     {
         var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 600) };
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), RuleWith(60), sessionSeconds: 100);
+        var rule = MakeRule();
+        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
         Assert.Equal(PolicyPhase.WithinBudget, v.Phase);
-        Assert.Equal(600, v.ConsumedSeconds);
+        Assert.Equal(600, v.DayConsumedSeconds);
     }
 
     [Fact]
-    public void Evaluate_ReturnsEnforce_WhenOverLimit()
+    public void Evaluate_Enforce_WhenDailyLimitExceeded()
     {
         var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 3700) };
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), RuleWith(60), sessionSeconds: 100);
+        var rule = MakeRule();
+        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
         Assert.Equal(PolicyPhase.Enforce, v.Phase);
     }
 
     [Fact]
-    public void Evaluate_IgnoresRule_WhenDayOff()
+    public void Evaluate_WithinBudget_WhenDayLimitIsZero()
     {
+        // Lundi = DayOfWeek.Monday = 1. Limite = 0 pour lundi => inactive.
         var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 9999) };
-        // 2026-11-29 = dimanche. Mask dimanche=0.
-        var rule = RuleWith(60, days: "0111111");
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule, 100);
+        var rule = MakeRule(dailyLimitsPerDay: new[] { 60, 0, 60, 60, 60, 60, 60 });
+        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
         Assert.Equal(PolicyPhase.WithinBudget, v.Phase);
     }
 
     [Fact]
-    public void Evaluate_RespectsSessionLimit()
+    public void Rule_DailyLimitForToday_ReturnsCorrectDay()
     {
-        var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 200) };
-        var rule = new Rule("r", "sid", "n", 120, 10, 300, "1111111", EndAction.CloseApps);
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule, sessionSeconds: 700);
-        Assert.True(v.SessionViolation);
+        var r = MakeRule(dailyLimitsPerDay: new[] { 10, 20, 30, 40, 50, 60, 70 });
+        // 2026-11-30 = Lundi -> index 1 -> 20
+        var limit = r.DailyLimitForToday(new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero));
+        Assert.Equal(20, limit);
+    }
+
+    [Fact]
+    public void Rule_SlotForNow_MatchesActiveHour()
+    {
+        var slots = new[] { new TimeSlot(7, 13, 60), new TimeSlot(13, 17, 60) };
+        var r = MakeRule(slots: slots);
+        var slot = r.SlotForNow(new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero));
+        Assert.NotNull(slot);
+        Assert.Equal(7, slot!.StartHour);
+    }
+
+    [Fact]
+    public void Rule_SlotForNow_ReturnsNullOutsideAnySlot()
+    {
+        var slots = new[] { new TimeSlot(7, 13, 60) };
+        var r = MakeRule(slots: slots);
+        var slot = r.SlotForNow(new DateTimeOffset(2026, 11, 30, 18, 0, 0, TimeSpan.Zero));
+        Assert.Null(slot);
     }
 }

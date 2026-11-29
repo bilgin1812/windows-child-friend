@@ -6,60 +6,82 @@ public sealed class PolicyEvaluatorTests
 {
     private readonly PolicyEvaluator _sut = new();
 
-    private static Rule RuleWith(int dailyMin, int sessionMin = 0, int warnSec = 300, string days = "1111111")
-        => new("r1", "sid", "r", dailyMin, sessionMin, warnSec, days, EndAction.CloseApps);
-
     [Fact]
-    public void WithinBudget_WhenConsumedUnderWarningThreshold()
+    public void WithinBudget_WhenBothLimitsFarFromReached()
     {
-        var phase = _sut.EvaluatePhase(consumedSeconds: 1000, RuleWith(dailyMin: 60));
+        var phase = _sut.EvaluatePhase(
+            dayConsumedSeconds: 1000, dailyLimitMinutes: 60,
+            slotConsumedSeconds: 500, slotLimitMinutes: 30,
+            warningThresholdSeconds: 300);
         Assert.Equal(PolicyPhase.WithinBudget, phase);
     }
 
     [Fact]
-    public void Warning_WhenWithinThreshold()
+    public void Warning_WhenDailyCloseToLimit()
     {
-        // 60 min = 3600 s, warn at 300 s remaining -> consumed between 3300 and 3599
-        var phase = _sut.EvaluatePhase(consumedSeconds: 3400, RuleWith(dailyMin: 60));
+        // 60 min daily = 3600 s, consumed 3400 s, remaining 200 s < 300 s warning
+        var phase = _sut.EvaluatePhase(
+            dayConsumedSeconds: 3400, dailyLimitMinutes: 60,
+            slotConsumedSeconds: 0, slotLimitMinutes: 60,
+            warningThresholdSeconds: 300);
         Assert.Equal(PolicyPhase.Warning, phase);
     }
 
     [Fact]
-    public void Enforce_WhenAtOrOverLimit()
+    public void Warning_WhenSlotCloseToLimit()
     {
-        var phase = _sut.EvaluatePhase(consumedSeconds: 3600, RuleWith(dailyMin: 60));
+        var phase = _sut.EvaluatePhase(
+            dayConsumedSeconds: 500, dailyLimitMinutes: 120,
+            slotConsumedSeconds: 3400, slotLimitMinutes: 60,
+            warningThresholdSeconds: 300);
+        Assert.Equal(PolicyPhase.Warning, phase);
+    }
+
+    [Fact]
+    public void Enforce_WhenDailyLimitReached()
+    {
+        var phase = _sut.EvaluatePhase(
+            dayConsumedSeconds: 3600, dailyLimitMinutes: 60,
+            slotConsumedSeconds: 0, slotLimitMinutes: 60,
+            warningThresholdSeconds: 300);
         Assert.Equal(PolicyPhase.Enforce, phase);
     }
 
-    [Theory]
-    [InlineData(0, "1000000", true)]   // dimanche, mask dimanche=1
-    [InlineData(1, "1000000", false)]  // lundi, mask seulement dimanche
-    [InlineData(6, "0000001", true)]   // samedi, mask samedi
-    [InlineData(3, "0000000", true)]   // mask tout zéro -> on tombe dans fallback "pas de filtre"? Non le code gère ça, mais pas le test
-    public void AppliesToday_RespectsMask(int dayOfWeek, string mask, bool expected)
+    [Fact]
+    public void Enforce_WhenSlotLimitReached()
     {
-        // DayOfWeek : Sunday=0, Monday=1, ...
-        var utc = new DateTimeOffset(2026, 11, 29, 10, 0, 0, TimeSpan.Zero); // Dimanche
-        utc = utc.AddDays(dayOfWeek);
-        var applies = _sut.AppliesToday(RuleWith(dailyMin: 60, days: mask), utc);
-        if (mask == "0000000")
-        {
-            Assert.False(applies); // pas de jour coché -> règle ne s'applique pas
-            return;
-        }
-        Assert.Equal(expected, applies);
+        var phase = _sut.EvaluatePhase(
+            dayConsumedSeconds: 500, dailyLimitMinutes: 120,
+            slotConsumedSeconds: 3600, slotLimitMinutes: 60,
+            warningThresholdSeconds: 300);
+        Assert.Equal(PolicyPhase.Enforce, phase);
     }
 
     [Fact]
-    public void SessionLimit_ZeroMeansUnlimited()
+    public void WithinBudget_WhenBothLimitsZero()
     {
-        Assert.True(_sut.WithinSessionLimit(99999, RuleWith(dailyMin: 60, sessionMin: 0)));
+        var phase = _sut.EvaluatePhase(
+            dayConsumedSeconds: 9999, dailyLimitMinutes: 0,
+            slotConsumedSeconds: 9999, slotLimitMinutes: 0,
+            warningThresholdSeconds: 300);
+        Assert.Equal(PolicyPhase.WithinBudget, phase);
     }
 
     [Fact]
-    public void SessionLimit_Enforced()
+    public void EffectiveRemaining_IsMinimumOfTheTwo()
     {
-        Assert.True(_sut.WithinSessionLimit(500, RuleWith(dailyMin: 60, sessionMin: 10)));  // 500 < 600
-        Assert.False(_sut.WithinSessionLimit(700, RuleWith(dailyMin: 60, sessionMin: 10)));
+        var remaining = _sut.EffectiveRemainingSeconds(
+            dayConsumedSeconds: 1000, dailyLimitMinutes: 60,
+            slotConsumedSeconds: 500, slotLimitMinutes: 30);
+        Assert.Equal(1300, remaining);
+    }
+
+    [Fact]
+    public void EffectiveRemaining_NeverNegative()
+    {
+        var remaining = _sut.EffectiveRemainingSeconds(
+            dayConsumedSeconds: 9999, dailyLimitMinutes: 60,
+            slotConsumedSeconds: 9999, slotLimitMinutes: 30);
+        Assert.Equal(0, remaining);
     }
 }

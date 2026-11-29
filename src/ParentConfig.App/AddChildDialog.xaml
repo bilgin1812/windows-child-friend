@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Ajouter un enfant"
-        Height="380" Width="460"
+        Height="420" Width="500"
         WindowStartupLocation="CenterOwner"
         Background="#f4f6fa"
         Icon="icon.ico">
@@ -22,17 +22,17 @@
         <TextBlock Grid.Row="0" Text="Ajouter un enfant"
                    FontSize="20" FontWeight="SemiBold" Foreground="#202124" />
         <TextBlock Grid.Row="1"
-                   Text="Associe un compte Windows local a un prenom affiche. L enfant doit deja avoir son compte sur ce PC."
+                   Text="Choisis un compte utilisateur local Windows parmi ceux déjà créés sur ce PC, et donne-lui un prénom affiché pour le dashboard."
                    Foreground="#5f6368" FontSize="12"
                    TextWrapping="Wrap" Margin="0,4,0,20" />
 
-        <TextBlock Grid.Row="2" Text="Nom d'utilisateur Windows" FontSize="12" Foreground="#5f6368" />
-        <TextBox Grid.Row="3" x:Name="UserNameBox"
-                 Height="36" Padding="8,8" FontSize="14"
-                 BorderBrush="#d5d9e2" BorderThickness="1"
-                 Margin="0,4,0,0" />
+        <TextBlock Grid.Row="2" Text="Compte utilisateur Windows local" FontSize="12" Foreground="#5f6368" />
+        <ComboBox Grid.Row="3" x:Name="UserComboBox"
+                  Height="36" FontSize="13" Padding="8"
+                  Margin="0,4,0,0"
+                  DisplayMemberPath="DisplayName" />
 
-        <TextBlock Grid.Row="4" Text="Prenom affiche (pour le dashboard parent)"
+        <TextBlock Grid.Row="4" Text="Prénom affiché (dashboard parent)"
                    FontSize="12" Foreground="#5f6368" Margin="0,12,0,0" />
         <TextBox Grid.Row="5" x:Name="DisplayNameBox"
                  Height="36" Padding="8,8" FontSize="14"

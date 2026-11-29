@@ -83,8 +83,7 @@ public sealed class TimeKeeperWorker : BackgroundService
             var samples = _store.GetForegroundEventsForDay(session.UserSid, today);
             var categories = _store.ListAppCategories();
 
-            var sessionSeconds = (int)(_clock.UtcNow - session.StartedAtUtc).TotalSeconds;
-            var verdict = _engine.Evaluate(samples, categories, rule, sessionSeconds);
+            var verdict = _engine.Evaluate(samples, categories, rule);
             var key = (session.UserSid, today);
             var last = _lastPhase.TryGetValue(key, out var lp) ? lp : PolicyPhase.WithinBudget;
 
@@ -107,8 +106,8 @@ public sealed class TimeKeeperWorker : BackgroundService
             _lastPhase[key] = verdict.Phase;
 
             _store.UpsertDailyBudgetConsumed(
-                session.UserSid, today, verdict.ConsumedSeconds,
-                rule.DailyLimitMinutes, rule.RuleId);
+                session.UserSid, today, verdict.DayConsumedSeconds,
+                verdict.DailyLimitMinutes, rule.RuleId);
         }
     }
 

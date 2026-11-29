@@ -9,15 +9,36 @@ public enum EndAction { CloseApps, LockScreen, Overlay }
 
 public sealed record DailyBudget(string UserSid, DateOnly DateUtc, int ConsumedMinutes, int LimitMinutes, string? RuleId);
 
+public sealed record TimeSlot(int StartHour, int EndHour, int MaxMinutes)
+{
+    public bool Contains(int hour) => StartHour <= hour && hour < EndHour;
+    public bool IsValid() => StartHour >= 0 && EndHour <= 24 && StartHour < EndHour && MaxMinutes > 0;
+}
+
 public sealed record Rule(
     string RuleId,
     string UserSid,
     string Name,
-    int DailyLimitMinutes,
-    int SessionLimitMinutes,
     int WarningThresholdSeconds,
-    string DaysMask,    // 7 chars 0/1, dim...sam
-    EndAction EndAction);
+    IReadOnlyList<int> DailyLimitsPerDay,
+    IReadOnlyList<TimeSlot> TimeSlots,
+    EndAction EndAction)
+{
+    public int DailyLimitForToday(DateTimeOffset localNow)
+    {
+        var day = (int)localNow.DateTime.DayOfWeek;
+        if (DailyLimitsPerDay is null || DailyLimitsPerDay.Count != 7) return 0;
+        return DailyLimitsPerDay[day];
+    }
+
+    public TimeSlot? SlotForNow(DateTimeOffset localNow)
+    {
+        if (TimeSlots is null) return null;
+        var hour = localNow.Hour;
+        foreach (var s in TimeSlots) { if (s.Contains(hour)) return s; }
+        return null;
+    }
+}
 
 public sealed record AppCategory(string UserSid, string ExecutableName, bool Counted);
 

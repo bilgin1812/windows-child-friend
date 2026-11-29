@@ -1,7 +1,7 @@
 namespace TimeKeeper.Core;
 
-// F2/F3/F5. Facade qui compose BudgetCalculator + PolicyEvaluator + catégorisation.
-// Sans IO : elle reçoit les samples et la Rule en entrée et rend un verdict.
+// F2/F3/F5. Facade qui compose BudgetCalculator + PolicyEvaluator + categorisation.
+// Sans IO : elle recoit les samples et la Rule en entree et rend un verdict.
 public sealed class RuleEngine
 {
     private readonly BudgetCalculator _budget;
@@ -18,21 +18,43 @@ public sealed class RuleEngine
     public RuleVerdict Evaluate(
         IReadOnlyCollection<ForegroundSample> samples,
         IReadOnlyCollection<AppCategory> categories,
-        Rule rule,
-        int sessionSeconds)
+        Rule rule)
     {
-        if (!_policy.AppliesToday(rule, _clock.UtcNow))
+        var localNow = _clock.UtcNow.ToLocalTime();
+        var dailyLimit = rule.DailyLimitForToday(localNow);
+        var slot = rule.SlotForNow(localNow);
+        var slotLimit = slot?.MaxMinutes ?? 0;
+
+        if (dailyLimit <= 0 && slot is null)
         {
-            return new RuleVerdict(PolicyPhase.WithinBudget, 0, 0, SessionViolation: false);
+            return new RuleVerdict(PolicyPhase.WithinBudget, 0, int.MaxValue, 0, dailyLimit, slotLimit, slot);
         }
 
-        var counted = FilterCounted(samples, categories, rule.UserSid);
-        var consumedSeconds = counted.Sum(s => (long)s.DurationSeconds);
-        var phase = _policy.EvaluatePhase((int)consumedSeconds, rule);
-        var remaining = _budget.ComputeRemainingSeconds(rule.DailyLimitMinutes, (int)consumedSeconds);
-        var sessionViolation = !_policy.WithinSessionLimit(sessionSeconds, rule);
+        var countedToday = FilterCountedToday(samples, categories, rule.UserSid, localNow);
+        var daySeconds = countedToday.Sum(s => (long)s.DurationSeconds);
 
-        return new RuleVerdict(phase, (int)consumedSeconds, remaining, sessionViolation);
+        var slotSeconds = 0L;
+        if (slot is not null)
+        {
+            var slotStart = new DateTimeOffset(localNow.Year, localNow.Month, localNow.Day, slot.StartHour, 0, 0, localNow.Offset);
+            var slotEnd = slot.EndHour >= 24
+                ? slotStart.AddDays(1)
+                : new DateTimeOffset(localNow.Year, localNow.Month, localNow.Day, slot.EndHour, 0, 0, localNow.Offset);
+            slotSeconds = countedToday
+                .Where(s => IsWithinLocal(s.StartedAtUtc, slotStart, slotEnd))
+                .Sum(s => (long)s.DurationSeconds);
+        }
+        _ = _budget;
+
+        var phase = _policy.EvaluatePhase(
+            (int)daySeconds, dailyLimit,
+            (int)slotSeconds, slotLimit,
+            rule.WarningThresholdSeconds);
+        var remaining = _policy.EffectiveRemainingSeconds(
+            (int)daySeconds, dailyLimit,
+            (int)slotSeconds, slotLimit);
+
+        return new RuleVerdict(phase, (int)daySeconds, remaining, (int)slotSeconds, dailyLimit, slotLimit, slot);
     }
 
     public static IEnumerable<ForegroundSample> FilterCounted(
@@ -46,20 +68,37 @@ public sealed class RuleEngine
 
         foreach (var sample in samples)
         {
-            if (!string.Equals(sample.UserSid, userSid, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            // Default = compté (apps non listées comptent, parent peut les exclure)
+            if (!string.Equals(sample.UserSid, userSid, StringComparison.OrdinalIgnoreCase)) continue;
             var counted = !lookup.TryGetValue(sample.ExecutableName, out var flag) || flag;
             if (counted) yield return sample;
         }
+    }
+
+    private static IReadOnlyList<ForegroundSample> FilterCountedToday(
+        IEnumerable<ForegroundSample> samples,
+        IEnumerable<AppCategory> categories,
+        string userSid,
+        DateTimeOffset localNow)
+    {
+        var dayStart = new DateTimeOffset(localNow.Year, localNow.Month, localNow.Day, 0, 0, 0, localNow.Offset);
+        var dayEnd = dayStart.AddDays(1);
+        return FilterCounted(samples, categories, userSid)
+            .Where(s => IsWithinLocal(s.StartedAtUtc, dayStart, dayEnd))
+            .ToList();
+    }
+
+    private static bool IsWithinLocal(DateTimeOffset startedAtUtc, DateTimeOffset lowLocal, DateTimeOffset highLocal)
+    {
+        var localStart = startedAtUtc.ToLocalTime();
+        return localStart >= lowLocal && localStart < highLocal;
     }
 }
 
 public sealed record RuleVerdict(
     PolicyPhase Phase,
-    int ConsumedSeconds,
+    int DayConsumedSeconds,
     int RemainingSeconds,
-    bool SessionViolation);
+    int SlotConsumedSeconds,
+    int DailyLimitMinutes,
+    int SlotLimitMinutes,
+    TimeSlot? ActiveSlot);

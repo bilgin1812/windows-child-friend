@@ -4,7 +4,7 @@ using TimeKeeper.Core;
 namespace TimeKeeper.Platform.Windows;
 
 // F1/F2/F3/F4 + AD-6 (single-writer) + AD-18 (schema ownership).
-// Un seul writer : le Service. Fichier à %ProgramData%\windows-child-friend\state.db.
+// Un seul writer : le Service. Fichier a %ProgramData%\windows-child-friend\state.db.
 public sealed class SqliteStore : IDisposable
 {
     public const string DefaultSubfolder = "windows-child-friend";
@@ -29,7 +29,7 @@ public sealed class SqliteStore : IDisposable
         conn.Open();
         using (var pragma = conn.CreateCommand())
         {
-            pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+            pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;";
             pragma.ExecuteNonQuery();
         }
         return conn;
@@ -57,6 +57,13 @@ public sealed class SqliteStore : IDisposable
             BackupBeforeMigration(1);
             ApplyV1();
             StampVersion(1);
+            current = 1;
+        }
+        if (current < 2)
+        {
+            BackupBeforeMigration(2);
+            ApplyV2();
+            StampVersion(2);
         }
     }
 
@@ -142,6 +149,60 @@ public sealed class SqliteStore : IDisposable
         tx.Commit();
     }
 
+    private void ApplyV2()
+    {
+        // Ajoute : limites par jour de la semaine + tranches horaires avec quota propre.
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            CREATE TABLE IF NOT EXISTS rule_daily_limit (
+                rule_id TEXT NOT NULL REFERENCES rule(rule_id) ON DELETE CASCADE,
+                day_of_week INTEGER NOT NULL CHECK (day_of_week BETWEEN 0 AND 6),
+                daily_limit_minutes INTEGER NOT NULL,
+                PRIMARY KEY (rule_id, day_of_week)
+            );
+            CREATE TABLE IF NOT EXISTS rule_time_slot (
+                rule_id TEXT NOT NULL REFERENCES rule(rule_id) ON DELETE CASCADE,
+                slot_index INTEGER NOT NULL,
+                start_hour INTEGER NOT NULL CHECK (start_hour BETWEEN 0 AND 24),
+                end_hour INTEGER NOT NULL CHECK (end_hour BETWEEN 0 AND 24),
+                max_minutes INTEGER NOT NULL,
+                PRIMARY KEY (rule_id, slot_index)
+            );
+        ";
+        cmd.ExecuteNonQuery();
+
+        // Migration des rules V1 : si l ancienne rule avait days_mask + daily_limit_minutes,
+        // on populate rule_daily_limit avec la meme limite pour les jours actifs.
+        cmd.CommandText = "SELECT rule_id, daily_limit_minutes, days_mask FROM rule";
+        var migrations = new List<(string rid, int limit, string mask)>();
+        using (var r = cmd.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                migrations.Add((r.GetString(0), r.GetInt32(1), r.GetString(2)));
+            }
+        }
+        foreach (var (rid, limit, mask) in migrations)
+        {
+            for (var d = 0; d < 7; d++)
+            {
+                var active = d < mask.Length && mask[d] == '1';
+                using var ins = conn.CreateCommand();
+                ins.Transaction = tx;
+                ins.CommandText = @"INSERT OR REPLACE INTO rule_daily_limit (rule_id, day_of_week, daily_limit_minutes)
+                                    VALUES ($r, $d, $l)";
+                ins.Parameters.AddWithValue("$r", rid);
+                ins.Parameters.AddWithValue("$d", d);
+                ins.Parameters.AddWithValue("$l", active ? limit : 0);
+                ins.ExecuteNonQuery();
+            }
+        }
+        tx.Commit();
+    }
+
     // --- PIN ---
 
     public string? GetPinHash()
@@ -176,8 +237,9 @@ public sealed class SqliteStore : IDisposable
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"INSERT OR IGNORE INTO child (user_sid, display_name, created_at_utc)
-                            VALUES ($sid, $name, $now)";
+        cmd.CommandText = @"INSERT INTO child (user_sid, display_name, created_at_utc)
+                            VALUES ($sid, $name, $now)
+                            ON CONFLICT(user_sid) DO UPDATE SET display_name = excluded.display_name";
         cmd.Parameters.AddWithValue("$sid", userSid);
         cmd.Parameters.AddWithValue("$name", displayName);
         cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
@@ -195,7 +257,7 @@ public sealed class SqliteStore : IDisposable
         return list;
     }
 
-    // --- Rules ---
+    // --- Rules (V2 model) ---
 
     public string UpsertRule(Rule rule)
     {
@@ -203,28 +265,75 @@ public sealed class SqliteStore : IDisposable
         EnsureChild(rule.UserSid, rule.UserSid);
 
         using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-            INSERT INTO rule (rule_id, user_sid, name, daily_limit_minutes, session_limit_minutes,
-                              warning_threshold_seconds, days_mask, end_action)
-            VALUES ($id, $sid, $name, $dly, $ses, $warn, $mask, $act)
-            ON CONFLICT(rule_id) DO UPDATE SET
-                user_sid = excluded.user_sid,
-                name = excluded.name,
-                daily_limit_minutes = excluded.daily_limit_minutes,
-                session_limit_minutes = excluded.session_limit_minutes,
-                warning_threshold_seconds = excluded.warning_threshold_seconds,
-                days_mask = excluded.days_mask,
-                end_action = excluded.end_action;";
-        cmd.Parameters.AddWithValue("$id", id);
-        cmd.Parameters.AddWithValue("$sid", rule.UserSid);
-        cmd.Parameters.AddWithValue("$name", rule.Name);
-        cmd.Parameters.AddWithValue("$dly", rule.DailyLimitMinutes);
-        cmd.Parameters.AddWithValue("$ses", rule.SessionLimitMinutes);
-        cmd.Parameters.AddWithValue("$warn", rule.WarningThresholdSeconds);
-        cmd.Parameters.AddWithValue("$mask", rule.DaysMask);
-        cmd.Parameters.AddWithValue("$act", rule.EndAction.ToString());
-        cmd.ExecuteNonQuery();
+        using var tx = conn.BeginTransaction();
+
+        // Upsert rule principal. days_mask/daily_limit_minutes/session_limit_minutes sont des champs
+        // legacy V1 : on les garde non null avec des valeurs neutres pour compat lecture ancienne.
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+                INSERT INTO rule (rule_id, user_sid, name, daily_limit_minutes, session_limit_minutes,
+                                  warning_threshold_seconds, days_mask, end_action)
+                VALUES ($id, $sid, $name, 0, 0, $warn, '0000000', $act)
+                ON CONFLICT(rule_id) DO UPDATE SET
+                    user_sid = excluded.user_sid,
+                    name = excluded.name,
+                    warning_threshold_seconds = excluded.warning_threshold_seconds,
+                    end_action = excluded.end_action;";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.Parameters.AddWithValue("$sid", rule.UserSid);
+            cmd.Parameters.AddWithValue("$name", rule.Name);
+            cmd.Parameters.AddWithValue("$warn", rule.WarningThresholdSeconds);
+            cmd.Parameters.AddWithValue("$act", rule.EndAction.ToString());
+            cmd.ExecuteNonQuery();
+        }
+
+        // Replace daily limits
+        using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM rule_daily_limit WHERE rule_id = $id";
+            del.Parameters.AddWithValue("$id", id);
+            del.ExecuteNonQuery();
+        }
+        for (var d = 0; d < Math.Min(7, rule.DailyLimitsPerDay.Count); d++)
+        {
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = @"INSERT INTO rule_daily_limit (rule_id, day_of_week, daily_limit_minutes)
+                                VALUES ($r, $d, $l)";
+            ins.Parameters.AddWithValue("$r", id);
+            ins.Parameters.AddWithValue("$d", d);
+            ins.Parameters.AddWithValue("$l", Math.Max(0, rule.DailyLimitsPerDay[d]));
+            ins.ExecuteNonQuery();
+        }
+
+        // Replace time slots
+        using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM rule_time_slot WHERE rule_id = $id";
+            del.Parameters.AddWithValue("$id", id);
+            del.ExecuteNonQuery();
+        }
+        for (var i = 0; i < rule.TimeSlots.Count; i++)
+        {
+            var s = rule.TimeSlots[i];
+            if (!s.IsValid()) continue;
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = @"INSERT INTO rule_time_slot (rule_id, slot_index, start_hour, end_hour, max_minutes)
+                                VALUES ($r, $i, $sh, $eh, $m)";
+            ins.Parameters.AddWithValue("$r", id);
+            ins.Parameters.AddWithValue("$i", i);
+            ins.Parameters.AddWithValue("$sh", s.StartHour);
+            ins.Parameters.AddWithValue("$eh", s.EndHour);
+            ins.Parameters.AddWithValue("$m", s.MaxMinutes);
+            ins.ExecuteNonQuery();
+        }
+
+        tx.Commit();
         return id;
     }
 
@@ -240,20 +349,53 @@ public sealed class SqliteStore : IDisposable
     public IReadOnlyList<Rule> ListRules()
     {
         using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"SELECT rule_id, user_sid, name, daily_limit_minutes,
-                            session_limit_minutes, warning_threshold_seconds, days_mask, end_action FROM rule";
-        using var r = cmd.ExecuteReader();
-        var list = new List<Rule>();
-        while (r.Read())
+        var rules = new List<(string Id, string UserSid, string Name, int WarnSec, EndAction Act)>();
+        using (var cmd = conn.CreateCommand())
         {
-            list.Add(new Rule(
-                r.GetString(0), r.GetString(1), r.GetString(2),
-                r.GetInt32(3), r.GetInt32(4), r.GetInt32(5),
-                r.GetString(6),
-                Enum.TryParse<EndAction>(r.GetString(7), out var act) ? act : EndAction.CloseApps));
+            cmd.CommandText = @"SELECT rule_id, user_sid, name, warning_threshold_seconds, end_action FROM rule";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                rules.Add((r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt32(3),
+                    Enum.TryParse<EndAction>(r.GetString(4), out var act) ? act : EndAction.CloseApps));
+            }
         }
-        return list;
+
+        var limitsByRule = new Dictionary<string, int[]>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT rule_id, day_of_week, daily_limit_minutes FROM rule_daily_limit";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var rid = r.GetString(0);
+                if (!limitsByRule.TryGetValue(rid, out var arr)) { arr = new int[7]; limitsByRule[rid] = arr; }
+                var d = r.GetInt32(1);
+                if (d is >= 0 and < 7) arr[d] = r.GetInt32(2);
+            }
+        }
+
+        var slotsByRule = new Dictionary<string, List<TimeSlot>>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"SELECT rule_id, start_hour, end_hour, max_minutes FROM rule_time_slot ORDER BY rule_id, slot_index";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var rid = r.GetString(0);
+                if (!slotsByRule.TryGetValue(rid, out var list)) { list = new List<TimeSlot>(); slotsByRule[rid] = list; }
+                list.Add(new TimeSlot(r.GetInt32(1), r.GetInt32(2), r.GetInt32(3)));
+            }
+        }
+
+        var result = new List<Rule>();
+        foreach (var (id, userSid, name, warnSec, act) in rules)
+        {
+            var limits = limitsByRule.TryGetValue(id, out var la) ? la : new int[7];
+            var slots = slotsByRule.TryGetValue(id, out var ls) ? ls : new List<TimeSlot>();
+            result.Add(new Rule(id, userSid, name, warnSec, limits, slots, act));
+        }
+        return result;
     }
 
     public Rule? FindActiveRuleFor(string userSid) => ListRules().FirstOrDefault(r => r.UserSid == userSid);
@@ -325,7 +467,7 @@ public sealed class SqliteStore : IDisposable
         return list;
     }
 
-    // --- Daily budget ---
+    // --- Daily budget (snapshot cache) ---
 
     public void UpsertDailyBudgetConsumed(string userSid, DateOnly dateUtc, int consumedSeconds, int limitMinutes, string? ruleId)
     {

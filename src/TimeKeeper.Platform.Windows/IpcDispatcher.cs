@@ -125,10 +125,22 @@ public sealed class IpcDispatcher
     {
         var dto = Deserialize<UpsertRulePayload>(payload) ?? throw new ArgumentException("payload required");
         var r = dto.Rule;
+        var dailyLimits = r.DailyLimitsPerDay ?? new List<int>();
+        if (dailyLimits.Count != 7)
+        {
+            var padded = new int[7];
+            for (var i = 0; i < 7 && i < dailyLimits.Count; i++) padded[i] = dailyLimits[i];
+            dailyLimits = padded;
+        }
+        var slots = (r.TimeSlots ?? new List<TimeSlotRecord>())
+            .Select(s => new TimeSlot(s.StartHour, s.EndHour, s.MaxMinutes))
+            .Where(s => s.IsValid())
+            .ToList();
         var rule = new Rule(
             r.RuleId ?? string.Empty, r.UserSid, r.Name,
-            r.DailyLimitMinutes, r.SessionLimitMinutes, r.WarningThresholdSeconds,
-            r.DaysMask,
+            r.WarningThresholdSeconds,
+            dailyLimits.ToList(),
+            slots,
             Enum.TryParse<EndAction>(r.EndAction.ToString(), out var act) ? act : EndAction.CloseApps);
         var ruleId = _store.UpsertRule(rule);
         return Ok(new { RuleId = ruleId });
@@ -162,8 +174,10 @@ public sealed class IpcDispatcher
     private IpcResponse HandleGetConfig()
     {
         var rules = _store.ListRules().Select(r => new RuleRecord(
-            r.RuleId, r.UserSid, r.Name, r.DailyLimitMinutes, r.SessionLimitMinutes,
-            r.WarningThresholdSeconds, r.DaysMask,
+            r.RuleId, r.UserSid, r.Name,
+            r.WarningThresholdSeconds,
+            r.DailyLimitsPerDay.ToList(),
+            r.TimeSlots.Select(s => new TimeSlotRecord(s.StartHour, s.EndHour, s.MaxMinutes)).ToList(),
             Enum.TryParse<EndActionType>(r.EndAction.ToString(), out var t) ? t : EndActionType.CloseApps)).ToList();
         var apps = _store.ListAppCategories().Select(a => new AppCategoryRecord(a.UserSid, a.ExecutableName, a.Counted)).ToList();
         var kids = _store.ListChildren().Select(c => new ChildRecord(c.Sid, c.Name)).ToList();
@@ -188,7 +202,7 @@ public sealed class IpcDispatcher
                 var counted = RuleEngine.FilterCounted(samples, categories, c.Sid).ToList();
                 var totalSec = counted.Sum(s => (long)s.DurationSeconds);
                 var rule = rules.FirstOrDefault(r => r.UserSid == c.Sid);
-                var limit = rule?.DailyLimitMinutes ?? 0;
+                var limit = rule?.DailyLimitForToday(_clock.UtcNow.ToLocalTime()) ?? 0;
                 var appRows = samples
                     .GroupBy(s => s.ExecutableName)
                     .Select(g => new SummaryAppRow(

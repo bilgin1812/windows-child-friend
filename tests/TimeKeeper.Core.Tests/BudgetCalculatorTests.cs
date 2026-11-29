@@ -6,7 +6,7 @@ public sealed class BudgetCalculatorTests
 {
     private sealed class FakeClock : IClock
     {
-        public DateTimeOffset UtcNow { get; set; } = new(2026, 11, 29, 10, 0, 0, TimeSpan.Zero);
+        public DateTimeOffset UtcNow { get; set; } = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
         public long MonotonicTicks { get; set; } = 1000;
         public int MonotonicTicksPerSecond => 1000;
     }
@@ -15,7 +15,7 @@ public sealed class BudgetCalculatorTests
     public void Sum_ReturnsZero_WhenEmpty()
     {
         var sut = new BudgetCalculator(new FakeClock());
-        Assert.Equal(0, sut.SumCountedMinutes([]));
+        Assert.Equal(0, sut.SumCountedMinutes(Array.Empty<ForegroundSample>()));
     }
 
     [Fact]

@@ -1,31 +1,38 @@
 namespace TimeKeeper.Core;
 
-// F2/F5. Décide la phase (within budget / warning / enforce) selon :
-// - le temps consommé en secondes
-// - le DailyLimit et le WarningThreshold d'une Rule
-// - le DaysMask (la règle s'applique-t-elle aujourd'hui ?)
+// F2/F5. Decide la phase (within budget / warning / enforce) selon :
+// - temps consomme dans la journee vs limite du jour-de-la-semaine
+// - temps consomme dans la tranche horaire active vs quota de la tranche
 public sealed class PolicyEvaluator
 {
-    public PolicyPhase EvaluatePhase(int consumedSeconds, Rule rule)
+    public PolicyPhase EvaluatePhase(
+        int dayConsumedSeconds,
+        int dailyLimitMinutes,
+        int slotConsumedSeconds,
+        int slotLimitMinutes,
+        int warningThresholdSeconds)
     {
-        var limitSeconds = rule.DailyLimitMinutes * 60;
-        var remaining = limitSeconds - consumedSeconds;
+        if (dailyLimitMinutes <= 0 && slotLimitMinutes <= 0) return PolicyPhase.WithinBudget;
 
-        if (remaining <= 0) return PolicyPhase.Enforce;
-        if (remaining <= rule.WarningThresholdSeconds) return PolicyPhase.Warning;
+        var dayRemaining = int.MaxValue;
+        if (dailyLimitMinutes > 0) dayRemaining = dailyLimitMinutes * 60 - dayConsumedSeconds;
+
+        var slotRemaining = int.MaxValue;
+        if (slotLimitMinutes > 0) slotRemaining = slotLimitMinutes * 60 - slotConsumedSeconds;
+
+        var effectiveRemaining = Math.Min(dayRemaining, slotRemaining);
+
+        if (effectiveRemaining <= 0) return PolicyPhase.Enforce;
+        if (effectiveRemaining <= warningThresholdSeconds) return PolicyPhase.Warning;
         return PolicyPhase.WithinBudget;
     }
 
-    public bool AppliesToday(Rule rule, DateTimeOffset utcNow)
+    public int EffectiveRemainingSeconds(
+        int dayConsumedSeconds, int dailyLimitMinutes,
+        int slotConsumedSeconds, int slotLimitMinutes)
     {
-        var dayIndex = (int)utcNow.UtcDateTime.DayOfWeek; // Sunday = 0
-        if (rule.DaysMask.Length != 7) return true;        // mask invalide = pas de filtre
-        return rule.DaysMask[dayIndex] == '1';
-    }
-
-    public bool WithinSessionLimit(int sessionSeconds, Rule rule)
-    {
-        if (rule.SessionLimitMinutes <= 0) return true;
-        return sessionSeconds < rule.SessionLimitMinutes * 60;
+        var dayRemaining = dailyLimitMinutes > 0 ? dailyLimitMinutes * 60 - dayConsumedSeconds : int.MaxValue;
+        var slotRemaining = slotLimitMinutes > 0 ? slotLimitMinutes * 60 - slotConsumedSeconds : int.MaxValue;
+        return Math.Max(0, Math.Min(dayRemaining, slotRemaining));
     }
 }

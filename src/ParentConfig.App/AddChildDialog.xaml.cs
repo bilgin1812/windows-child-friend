@@ -1,5 +1,5 @@
-using System.Security.Principal;
 using System.Windows;
+using System.Windows.Controls;
 using Contracts;
 
 namespace ParentConfig.App;
@@ -12,7 +12,39 @@ public partial class AddChildDialog : Window
     {
         InitializeComponent();
         _ipc = ipc;
-        Loaded += (_, _) => UserNameBox.Focus();
+        Loaded += (_, _) => PopulateUsers();
+        UserComboBox.SelectionChanged += OnUserSelectionChanged;
+    }
+
+    private void PopulateUsers()
+    {
+        try
+        {
+            var users = LocalUserDiscovery.List();
+            UserComboBox.ItemsSource = users;
+            if (users.Count == 0)
+            {
+                ErrorText.Text = "Aucun compte utilisateur local detecte sur ce PC. Verifie dans Parametres > Comptes > Famille et autres.";
+                OkButton.IsEnabled = false;
+            }
+            else
+            {
+                UserComboBox.SelectedIndex = 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorText.Text = $"Erreur enumeration utilisateurs : {ex.Message}";
+            OkButton.IsEnabled = false;
+        }
+    }
+
+    private void OnUserSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (UserComboBox.SelectedItem is LocalUserDiscovery.LocalUser u && string.IsNullOrWhiteSpace(DisplayNameBox.Text))
+        {
+            DisplayNameBox.Text = u.DisplayName;
+        }
     }
 
     private void OnCancel(object sender, RoutedEventArgs e)
@@ -27,39 +59,21 @@ public partial class AddChildDialog : Window
         OkButton.IsEnabled = false;
         try
         {
-            var username = UserNameBox.Text?.Trim() ?? string.Empty;
+            if (UserComboBox.SelectedItem is not LocalUserDiscovery.LocalUser u)
+            {
+                ErrorText.Text = "Choisis un compte utilisateur dans la liste.";
+                return;
+            }
             var displayName = DisplayNameBox.Text?.Trim() ?? string.Empty;
-            if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(displayName))
+            if (string.IsNullOrEmpty(displayName))
             {
-                ErrorText.Text = "Remplis les deux champs.";
-                return;
-            }
-
-            string? userSid;
-            try
-            {
-                userSid = ResolveSid(username);
-            }
-            catch (System.Security.Principal.IdentityNotMappedException)
-            {
-                ErrorText.Text = $"Utilisateur Windows '{username}' introuvable sur ce PC.";
-                return;
-            }
-            catch (Exception ex)
-            {
-                ErrorText.Text = $"Erreur lors de la resolution du SID : {ex.Message}";
-                return;
-            }
-
-            if (string.IsNullOrEmpty(userSid))
-            {
-                ErrorText.Text = "Le SID de l utilisateur n a pas pu etre determine.";
+                ErrorText.Text = "Donne un prenom affiche.";
                 return;
             }
 
             var resp = await _ipc.SendAsync(
                 IpcMessageTypes.AddChild,
-                new AddChildPayload(userSid, displayName));
+                new AddChildPayload(u.UserSid, displayName));
             if (!resp.Ok)
             {
                 ErrorText.Text = resp.Message ?? "Le service a refuse l ajout.";
@@ -77,16 +91,5 @@ public partial class AddChildDialog : Window
         {
             OkButton.IsEnabled = true;
         }
-    }
-
-    private static string ResolveSid(string username)
-    {
-        // Resolution locale d un nom d utilisateur Windows en SID.
-        // Accepte "username", ".\\username" ou "MACHINE\\username".
-        var account = username.Contains('\\')
-            ? new NTAccount(username)
-            : new NTAccount(Environment.MachineName, username);
-        var sid = (SecurityIdentifier)account.Translate(typeof(SecurityIdentifier));
-        return sid.Value;
     }
 }
