@@ -29,16 +29,18 @@ public sealed class IpcServer
 
     private readonly ILogger<IpcServer> _logger;
     private readonly IpcDispatcher _dispatcher;
+    private readonly string _pipeName;
 
-    public IpcServer(ILogger<IpcServer> logger, IpcDispatcher dispatcher)
+    public IpcServer(ILogger<IpcServer> logger, IpcDispatcher dispatcher, string? pipeNameOverride = null)
     {
         _logger = logger;
         _dispatcher = dispatcher;
+        _pipeName = string.IsNullOrEmpty(pipeNameOverride) ? PipeName : pipeNameOverride;
     }
 
     public async Task RunAsync(CancellationToken ct)
     {
-        _logger.LogInformation("IPC server starting on pipe {Pipe} (DACL: SYSTEM+Admins=FullControl, AuthenticatedUsers=RW)", PipeName);
+        _logger.LogInformation("IPC server starting on pipe {Pipe} (DACL: SYSTEM+Admins=FullControl, AuthenticatedUsers=RW)", _pipeName);
         while (!ct.IsCancellationRequested)
         {
             try
@@ -59,7 +61,7 @@ public sealed class IpcServer
         }
     }
 
-    private static NamedPipeServerStream CreateSecuredServerStream()
+    private NamedPipeServerStream CreateSecuredServerStream()
     {
         var security = new PipeSecurity();
         security.AddAccessRule(new PipeAccessRule(
@@ -74,9 +76,21 @@ public sealed class IpcServer
             new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
             PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize,
             AccessControlType.Allow));
+        // Le process serveur a besoin de CreateNewInstance pour toutes les
+        // instances au-delà de la première. En prod le service tourne en SYSTEM
+        // (déjà FullControl), mais en dev le process tourne sous un compte
+        // utilisateur qui n'est pas forcément admin.
+        using var currentIdentity = WindowsIdentity.GetCurrent();
+        if (currentIdentity.User is not null)
+        {
+            security.AddAccessRule(new PipeAccessRule(
+                currentIdentity.User,
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+        }
 
         return NamedPipeServerStreamAcl.Create(
-            PipeName,
+            _pipeName,
             PipeDirection.InOut,
             NamedPipeServerStream.MaxAllowedServerInstances,
             PipeTransmissionMode.Byte,
