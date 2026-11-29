@@ -45,6 +45,19 @@ public sealed record GetForegroundHistoryPayload(string UserSid, DateTime FromUt
 public sealed record ForegroundHistoryRow(DateTime StartedAtUtc, string ExecutableName, int DurationSeconds);
 public sealed record GetForegroundHistoryResult(IReadOnlyList<ForegroundHistoryRow> Rows);
 
+// --- Historique semaine ---
+public sealed record GetWeekSummaryPayload(string? UserSid);
+public sealed record WeekDayRow(DateTime Date, int MinutesConsumed, int MinutesLimit);
+public sealed record WeekChildSummary(string UserSid, string DisplayName, IReadOnlyList<WeekDayRow> Days);
+public sealed record WeekSummaryResult(IReadOnlyList<WeekChildSummary> Children);
+
+// --- Bonus temps ---
+public sealed record GrantBonusPayload(string UserSid, int Minutes, string? Reason);
+
+// --- Mode devoirs ---
+public sealed record SetHomeworkModePayload(string UserSid, int DurationMinutes);
+public sealed record HomeworkModeStatus(string UserSid, bool Active, DateTime? EndsAtUtc);
+
 public sealed record GetConfigPayload();
 public sealed record ConfigResult(
     IReadOnlyList<RuleRecord> Rules,

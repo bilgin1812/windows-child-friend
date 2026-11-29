@@ -17,6 +17,7 @@ public sealed class TimeKeeperWorker : BackgroundService
     private readonly SqliteStore _store;
     private readonly RuleEngine _engine;
     private readonly IClock _clock;
+    private readonly HomeworkModeRegistry _homework;
 
     private readonly Dictionary<(string sid, DateOnly day), PolicyPhase> _lastPhase = new();
 
@@ -28,7 +29,8 @@ public sealed class TimeKeeperWorker : BackgroundService
         ActionQueue actions,
         SqliteStore store,
         RuleEngine engine,
-        IClock clock)
+        IClock clock,
+        HomeworkModeRegistry homework)
     {
         _logger = logger;
         _ipc = ipc;
@@ -38,6 +40,7 @@ public sealed class TimeKeeperWorker : BackgroundService
         _store = store;
         _engine = engine;
         _clock = clock;
+        _homework = homework;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -78,12 +81,20 @@ public sealed class TimeKeeperWorker : BackgroundService
         var today = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
         foreach (var session in _sessions.OnlineSessions.ToList())
         {
+            // Mode devoirs : budget evalue mais aucune action emise.
+            if (_homework.IsActive(session.UserSid, _clock.UtcNow))
+            {
+                _lastPhase[(session.UserSid, today)] = PolicyPhase.WithinBudget;
+                continue;
+            }
+
             var rule = _store.FindActiveRuleFor(session.UserSid);
             if (rule is null) continue;
             var samples = _store.GetForegroundEventsForDay(session.UserSid, today);
             var categories = _store.ListAppCategories();
 
-            var verdict = _engine.Evaluate(samples, categories, rule);
+            var bonus = _store.GetBonusMinutes(session.UserSid, today);
+            var verdict = _engine.Evaluate(samples, categories, rule, bonus);
             var key = (session.UserSid, today);
             var last = _lastPhase.TryGetValue(key, out var lp) ? lp : PolicyPhase.WithinBudget;
 

@@ -20,6 +20,9 @@ public static class IpcMessageTypes
     public const string GetSummary = "GetSummary";
     public const string GetActiveSessions = "GetActiveSessions";
     public const string GetForegroundHistory = "GetForegroundHistory";
+    public const string GetWeekSummary = "GetWeekSummary";
+    public const string GrantBonus = "GrantBonus";
+    public const string SetHomeworkMode = "SetHomeworkMode";
 
     // UserAgent -> Service : events
     public const string ForegroundEvent = "ForegroundEvent";

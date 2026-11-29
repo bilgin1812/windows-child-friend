@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private ConfigResult? _config;
     private SummaryResult? _summary;
     private GetActiveSessionsResult? _sessions;
+    private WeekSummaryResult? _weekSummary;
 
     public MainWindow(IpcClient ipc)
     {
@@ -58,7 +59,7 @@ public partial class MainWindow : Window
         }
     }
 
-    // Charge/recharge la config complete : enfants, règles, catégories apps.
+    // Charge/recharge la config complete : enfants, règles, catégories apps, historique 7 jours.
     // Appelé à l'ouverture, après save de règle, après add child, ou via Recharger.
     private async Task LoadConfigAsync()
     {
@@ -66,8 +67,11 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Chargement de la configuration…";
             _config = await _ipc.SendTypedAsync<ConfigResult>(IpcMessageTypes.GetConfig, null);
+            _weekSummary = await _ipc.SendTypedAsync<WeekSummaryResult>(
+                IpcMessageTypes.GetWeekSummary, new GetWeekSummaryPayload(null));
             RenderApps();
             RenderRules();
+            RenderHistory();
             SetServiceStatus(true);
             StatusText.Text = $"Configuration chargée à {DateTime.Now:HH:mm:ss}";
         }
@@ -76,6 +80,121 @@ public partial class MainWindow : Window
             SetServiceStatus(false);
             StatusText.Text = $"Service indisponible : {ex.Message}";
         }
+    }
+
+    private void RenderHistory()
+    {
+        HistoryPanel.Children.Clear();
+        if (_weekSummary is null || _weekSummary.Children.Count == 0)
+        {
+            HistoryPanel.Children.Add(new TextBlock
+            {
+                Text = "Pas encore de données d'historique.",
+                Foreground = Brushes.Gray,
+                FontSize = 13,
+            });
+            return;
+        }
+        foreach (var child in _weekSummary.Children)
+        {
+            HistoryPanel.Children.Add(BuildHistoryCard(child));
+        }
+    }
+
+    private static Border BuildHistoryCard(WeekChildSummary child)
+    {
+        var card = new StackPanel();
+        card.Children.Add(new TextBlock
+        {
+            Text = child.DisplayName,
+            FontSize = 16, FontWeight = FontWeights.SemiBold,
+        });
+
+        var grid = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        for (var i = 0; i < 7; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var maxValue = Math.Max(1, child.Days.Max(d => Math.Max(d.MinutesConsumed, d.MinutesLimit)));
+        var dayLabels = new[] { "Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam" };
+
+        for (var i = 0; i < child.Days.Count; i++)
+        {
+            var day = child.Days[i];
+            var col = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+
+            var barHeight = 120.0;
+            var fillRatio = Math.Clamp((double)day.MinutesConsumed / maxValue, 0.02, 1.0);
+            var limitRatio = day.MinutesLimit > 0 ? Math.Clamp((double)day.MinutesLimit / maxValue, 0.0, 1.0) : 0;
+            var over = day.MinutesLimit > 0 && day.MinutesConsumed > day.MinutesLimit;
+
+            var barContainer = new Grid { Width = 32, Height = barHeight, Margin = new Thickness(0, 0, 0, 6) };
+
+            // Fond
+            barContainer.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0xec, 0xef, 0xf4)),
+                CornerRadius = new CornerRadius(4),
+                Height = barHeight,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            });
+
+            // Barre consommation
+            var fillColor = over
+                ? Color.FromRgb(0xd1, 0x34, 0x38)
+                : (day.MinutesLimit > 0 && day.MinutesConsumed > day.MinutesLimit * 0.8
+                    ? Color.FromRgb(0xf4, 0xa5, 0x3a)
+                    : Color.FromRgb(0x2a, 0xa1, 0x4a));
+            barContainer.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(fillColor),
+                CornerRadius = new CornerRadius(4),
+                Height = barHeight * fillRatio,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            });
+
+            // Trait limite (si limite > 0)
+            if (limitRatio > 0)
+            {
+                barContainer.Children.Add(new Border
+                {
+                    Background = Brushes.Transparent,
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x5f, 0x63, 0x68)),
+                    BorderThickness = new Thickness(0, 0, 0, 2),
+                    Height = barHeight * limitRatio,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(-4, 0, -4, 0),
+                });
+            }
+
+            col.Children.Add(barContainer);
+            var dow = (int)day.Date.DayOfWeek;
+            col.Children.Add(new TextBlock
+            {
+                Text = dayLabels[dow],
+                FontSize = 11, Foreground = Brushes.Gray,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
+            col.Children.Add(new TextBlock
+            {
+                Text = day.MinutesLimit > 0 ? $"{day.MinutesConsumed} / {day.MinutesLimit}" : $"{day.MinutesConsumed}",
+                FontSize = 11, FontWeight = FontWeights.SemiBold,
+                Foreground = over ? Brushes.OrangeRed : Brushes.Black,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
+
+            Grid.SetColumn(col, i);
+            grid.Children.Add(col);
+        }
+
+        card.Children.Add(grid);
+
+        return new Border
+        {
+            Background = Brushes.White,
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(20, 16, 20, 16),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = card,
+        };
     }
 
     private void SetServiceStatus(bool ok)
@@ -90,6 +209,43 @@ public partial class MainWindow : Window
     {
         await LoadConfigAsync();
         await RefreshAsync();
+    }
+
+    private async void OnGrantBonusClick(string userSid, string displayName, int minutes)
+    {
+        try
+        {
+            StatusText.Text = $"Bonus de {minutes} min pour {displayName}…";
+            var resp = await _ipc.SendAsync(
+                IpcMessageTypes.GrantBonus,
+                new GrantBonusPayload(userSid, minutes, "Bonus accordé par le parent"));
+            StatusText.Text = resp.Ok
+                ? $"+{minutes} min accordés à {displayName}."
+                : $"Erreur : {resp.Message}";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Erreur bonus : {ex.Message}";
+        }
+    }
+
+    private async void OnHomeworkModeClick(string userSid, string displayName, int durationMinutes)
+    {
+        try
+        {
+            StatusText.Text = $"Mode devoirs {durationMinutes} min pour {displayName}…";
+            var resp = await _ipc.SendAsync(
+                IpcMessageTypes.SetHomeworkMode,
+                new SetHomeworkModePayload(userSid, durationMinutes));
+            StatusText.Text = resp.Ok
+                ? $"Mode devoirs activé pour {displayName} pendant {durationMinutes} min."
+                : $"Erreur : {resp.Message}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Erreur mode devoirs : {ex.Message}";
+        }
     }
 
     private async void OnForcePauseClick(string userSid, string displayName)
@@ -193,21 +349,57 @@ public partial class MainWindow : Window
         Grid.SetColumn(header, 0);
         headerRow.Children.Add(header);
 
+        var sid = child.UserSid;
+        var display = child.DisplayName;
+
+        var buttonsRow = new StackPanel { Orientation = Orientation.Horizontal };
+
+        var bonusBtn = new Button
+        {
+            Content = "⏰ +15 min",
+            Padding = new Thickness(10, 6, 10, 6),
+            Background = new SolidColorBrush(Color.FromRgb(0xe6, 0xf4, 0xea)),
+            Foreground = new SolidColorBrush(Color.FromRgb(0x1e, 0x8e, 0x3e)),
+            BorderThickness = new Thickness(0),
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 6, 0),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "Ajoute 15 min de bonus pour aujourd'hui",
+        };
+        bonusBtn.Click += (_, _) => OnGrantBonusClick(sid, display, 15);
+        buttonsRow.Children.Add(bonusBtn);
+
+        var homeworkBtn = new Button
+        {
+            Content = "📚 Mode devoirs 30 min",
+            Padding = new Thickness(10, 6, 10, 6),
+            Background = new SolidColorBrush(Color.FromRgb(0xe6, 0xf1, 0xfc)),
+            Foreground = new SolidColorBrush(Color.FromRgb(0x0, 0x67, 0xc0)),
+            BorderThickness = new Thickness(0),
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 6, 0),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "Suspend l'enforcement 30 min pour laisser l'enfant faire ses devoirs",
+        };
+        homeworkBtn.Click += (_, _) => OnHomeworkModeClick(sid, display, 30);
+        buttonsRow.Children.Add(homeworkBtn);
+
         var pauseBtn = new Button
         {
-            Content = "⏸ Couper maintenant",
-            Padding = new Thickness(12, 6, 12, 6),
+            Content = "⏸ Couper",
+            Padding = new Thickness(10, 6, 10, 6),
             Background = new SolidColorBrush(Color.FromRgb(0xff, 0xf4, 0xe5)),
             Foreground = new SolidColorBrush(Color.FromRgb(0xc5, 0x54, 0x0b)),
             BorderThickness = new Thickness(0),
             FontSize = 12,
             Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "Coupe immédiatement la session de cet enfant",
         };
-        var sid = child.UserSid;
-        var display = child.DisplayName;
         pauseBtn.Click += (_, _) => OnForcePauseClick(sid, display);
-        Grid.SetColumn(pauseBtn, 1);
-        headerRow.Children.Add(pauseBtn);
+        buttonsRow.Children.Add(pauseBtn);
+
+        Grid.SetColumn(buttonsRow, 1);
+        headerRow.Children.Add(buttonsRow);
         var consumed = new TextBlock
         {
             Text = $"Consommé : {child.MinutesConsumed} / {limit} min ({percent:F0} %)",

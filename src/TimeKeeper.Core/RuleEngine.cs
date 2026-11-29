@@ -18,10 +18,14 @@ public sealed class RuleEngine
     public RuleVerdict Evaluate(
         IReadOnlyCollection<ForegroundSample> samples,
         IReadOnlyCollection<AppCategory> categories,
-        Rule rule)
+        Rule rule,
+        int bonusMinutesForToday = 0)
     {
         var localNow = _clock.UtcNow.ToLocalTime();
-        var dailyLimit = rule.DailyLimitForToday(localNow);
+        var baseLimit = rule.DailyLimitForToday(localNow);
+        // Le bonus ne s'applique que s'il y a déjà une limite — sinon la journée
+        // est déjà "unlimited" et le bonus n'a pas de sens.
+        var dailyLimit = baseLimit > 0 ? baseLimit + Math.Max(0, bonusMinutesForToday) : baseLimit;
         var slot = rule.SlotForNow(localNow);
         var slotLimit = slot?.MaxMinutes ?? 0;
 

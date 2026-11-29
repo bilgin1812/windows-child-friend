@@ -16,6 +16,8 @@ public sealed class IpcDispatcher
     private readonly ActiveSessionsRegistry _sessions;
     private readonly ActionQueue _actions;
     private readonly Watchdog _watchdog;
+    private readonly HomeworkModeRegistry _homework;
+    private readonly RuleEngine _engine;
 
     public IpcDispatcher(
         ILogger<IpcDispatcher> logger,
@@ -24,7 +26,9 @@ public sealed class IpcDispatcher
         IClock clock,
         ActiveSessionsRegistry sessions,
         ActionQueue actions,
-        Watchdog watchdog)
+        Watchdog watchdog,
+        HomeworkModeRegistry homework,
+        RuleEngine engine)
     {
         _logger = logger;
         _store = store;
@@ -33,6 +37,8 @@ public sealed class IpcDispatcher
         _sessions = sessions;
         _actions = actions;
         _watchdog = watchdog;
+        _homework = homework;
+        _engine = engine;
     }
 
     public Task<IpcResponse> DispatchAsync(string type, IpcSender sender, JsonElement? payload)
@@ -58,6 +64,9 @@ public sealed class IpcDispatcher
                 IpcMessageTypes.SessionEnded => Task.FromResult(HandleSessionEnded(sender)),
                 IpcMessageTypes.ActionAck => Task.FromResult(HandleActionAck(sender, payload)),
                 IpcMessageTypes.ForcePause => Task.FromResult(HandleForcePause(payload)),
+                IpcMessageTypes.GetWeekSummary => Task.FromResult(HandleGetWeekSummary(payload)),
+                IpcMessageTypes.GrantBonus => Task.FromResult(HandleGrantBonus(payload)),
+                IpcMessageTypes.SetHomeworkMode => Task.FromResult(HandleSetHomeworkMode(payload)),
                 IpcMessageTypes.GetHealth => Task.FromResult(HandleGetHealth()),
                 _ => Task.FromResult(new IpcResponse(false, ResultCode.UnknownCommand, $"Unknown type: {type}", null)),
             };
@@ -273,6 +282,83 @@ public sealed class IpcDispatcher
 
     private IpcResponse HandleGetHealth()
         => Ok(new GetHealthResult("0.1.0", _clock.UtcNow.UtcDateTime, _sessions.OnlineCount));
+
+    // Historique semaine : 7 derniers jours (aujourd'hui + 6 precedents).
+    // Renvoie minutes consommées ET limite applicable pour chaque jour
+    // (prend en compte le DaysMask de la règle + bonus eventuel).
+    private IpcResponse HandleGetWeekSummary(JsonElement? payload)
+    {
+        var dto = Deserialize<GetWeekSummaryPayload>(payload) ?? new GetWeekSummaryPayload(null);
+        var today = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
+        var from = today.AddDays(-6);
+        var children = _store.ListChildren()
+            .Where(c => dto.UserSid is null || string.Equals(c.Sid, dto.UserSid, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var rules = _store.ListRules();
+        var categories = _store.ListAppCategories();
+        var kids = new List<WeekChildSummary>();
+        foreach (var c in children)
+        {
+            var samples = _store.GetForegroundEventsInRange(c.Sid, from, today);
+            var counted = RuleEngine.FilterCounted(samples, categories, c.Sid).ToList();
+            var rule = rules.FirstOrDefault(r => string.Equals(r.UserSid, c.Sid, StringComparison.OrdinalIgnoreCase));
+
+            var days = new List<WeekDayRow>();
+            for (var i = 0; i < 7; i++)
+            {
+                var day = from.AddDays(i);
+                var dayStr = day.ToString("yyyy-MM-dd");
+                var seconds = counted
+                    .Where(s => s.StartedAtUtc.UtcDateTime.ToString("yyyy-MM-dd") == dayStr)
+                    .Sum(s => (long)s.DurationSeconds);
+                var minutes = (int)(seconds / 60);
+
+                var limit = 0;
+                if (rule is not null && rule.DailyLimitsPerDay.Count == 7)
+                {
+                    var dow = (int)day.DayOfWeek;
+                    limit = rule.DailyLimitsPerDay[dow];
+                }
+                limit += _store.GetBonusMinutes(c.Sid, day);
+
+                var date = day.ToDateTime(TimeOnly.MinValue);
+                days.Add(new WeekDayRow(date, minutes, limit));
+            }
+            kids.Add(new WeekChildSummary(c.Sid, c.Name, days));
+        }
+        return Ok(new WeekSummaryResult(kids));
+    }
+
+    // Bonus temps : +N minutes aujourd'hui pour cet enfant.
+    private IpcResponse HandleGrantBonus(JsonElement? payload)
+    {
+        var dto = Deserialize<GrantBonusPayload>(payload) ?? throw new ArgumentException("payload required");
+        if (string.IsNullOrWhiteSpace(dto.UserSid)) return Err(ResultCode.InternalError, "UserSid requis");
+        if (dto.Minutes == 0) return Err(ResultCode.InternalError, "Minutes doit etre non nul");
+        var today = DateOnly.FromDateTime(_clock.UtcNow.UtcDateTime);
+        var newTotal = _store.AddBonusMinutes(dto.UserSid, today, dto.Minutes);
+        _logger.LogInformation("Bonus {Min} min granted to {User}, total today = {Total}",
+            dto.Minutes, dto.UserSid, newTotal);
+        return Ok(newTotal);
+    }
+
+    // Mode devoirs : suspend l'enforcement N minutes pour cet enfant.
+    private IpcResponse HandleSetHomeworkMode(JsonElement? payload)
+    {
+        var dto = Deserialize<SetHomeworkModePayload>(payload) ?? throw new ArgumentException("payload required");
+        if (string.IsNullOrWhiteSpace(dto.UserSid)) return Err(ResultCode.InternalError, "UserSid requis");
+        if (dto.DurationMinutes <= 0)
+        {
+            _homework.Disable(dto.UserSid);
+            _logger.LogInformation("Homework mode disabled for {User}", dto.UserSid);
+            return Ok(new HomeworkModeStatus(dto.UserSid, false, null));
+        }
+        _homework.Enable(dto.UserSid, _clock.UtcNow, dto.DurationMinutes);
+        var until = _homework.ActiveUntil(dto.UserSid, _clock.UtcNow);
+        _logger.LogInformation("Homework mode enabled for {User} until {Until}", dto.UserSid, until);
+        return Ok(new HomeworkModeStatus(dto.UserSid, true, until?.UtcDateTime));
+    }
 
     // Pause maintenant : emet une ACTION_ENFORCE immediate pour l'enfant,
     // en utilisant l'EndAction defini dans sa regle active.

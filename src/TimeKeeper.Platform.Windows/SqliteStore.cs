@@ -64,6 +64,13 @@ public sealed class SqliteStore : IDisposable
             BackupBeforeMigration(2);
             ApplyV2();
             StampVersion(2);
+            current = 2;
+        }
+        if (current < 3)
+        {
+            BackupBeforeMigration(3);
+            ApplyV3();
+            StampVersion(3);
         }
     }
 
@@ -200,6 +207,26 @@ public sealed class SqliteStore : IDisposable
                 ins.ExecuteNonQuery();
             }
         }
+        tx.Commit();
+    }
+
+    private void ApplyV3()
+    {
+        // Ajoute la table daily_bonus : minutes supplémentaires accordées à un enfant
+        // pour un jour donné (feature "bonus temps"). Clé composite (user_sid, date_utc).
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            CREATE TABLE IF NOT EXISTS daily_bonus (
+                user_sid TEXT NOT NULL,
+                date_utc TEXT NOT NULL,
+                bonus_minutes INTEGER NOT NULL DEFAULT 0,
+                updated_at_utc TEXT NOT NULL,
+                PRIMARY KEY (user_sid, date_utc)
+            );";
+        cmd.ExecuteNonQuery();
         tx.Commit();
     }
 
@@ -499,6 +526,90 @@ public sealed class SqliteStore : IDisposable
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
         return new DailyBudget(userSid, dateUtc, r.GetInt32(0) / 60, r.GetInt32(1), r.IsDBNull(2) ? null : r.GetString(2));
+    }
+
+    // --- Historique (agrégé par jour, counted apps seulement) ---
+
+    public IReadOnlyDictionary<DateOnly, int> GetConsumedSecondsByDay(string userSid, DateOnly fromUtc, DateOnly toUtc)
+    {
+        // Agrège les durées des foreground_events sur une fenêtre de dates.
+        // Note : ne filtre PAS par catégorisation ici — le filtrage par app
+        // catégorisée se fait côté caller (Dispatcher) pour rester cohérent
+        // avec GetSummary (aujourd'hui).
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT substr(started_at_utc, 1, 10) AS d, SUM(duration_seconds)
+                            FROM foreground_event
+                            WHERE user_sid = $sid
+                              AND substr(started_at_utc, 1, 10) BETWEEN $f AND $t
+                            GROUP BY d";
+        cmd.Parameters.AddWithValue("$sid", userSid);
+        cmd.Parameters.AddWithValue("$f", fromUtc.ToString("yyyy-MM-dd"));
+        cmd.Parameters.AddWithValue("$t", toUtc.ToString("yyyy-MM-dd"));
+        using var r = cmd.ExecuteReader();
+        var dict = new Dictionary<DateOnly, int>();
+        while (r.Read())
+        {
+            var day = DateOnly.Parse(r.GetString(0));
+            dict[day] = r.GetInt32(1);
+        }
+        return dict;
+    }
+
+    public IReadOnlyList<ForegroundSample> GetForegroundEventsInRange(string userSid, DateOnly fromUtc, DateOnly toUtc)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT executable_name, started_at_utc, duration_seconds
+                            FROM foreground_event
+                            WHERE user_sid = $sid
+                              AND substr(started_at_utc, 1, 10) BETWEEN $f AND $t
+                            ORDER BY started_at_utc";
+        cmd.Parameters.AddWithValue("$sid", userSid);
+        cmd.Parameters.AddWithValue("$f", fromUtc.ToString("yyyy-MM-dd"));
+        cmd.Parameters.AddWithValue("$t", toUtc.ToString("yyyy-MM-dd"));
+        using var r = cmd.ExecuteReader();
+        var list = new List<ForegroundSample>();
+        while (r.Read())
+        {
+            list.Add(new ForegroundSample(
+                userSid, r.GetString(0),
+                DateTimeOffset.Parse(r.GetString(1)),
+                r.GetInt32(2)));
+        }
+        return list;
+    }
+
+    // --- Bonus de temps (table daily_bonus, v3) ---
+
+    public int GetBonusMinutes(string userSid, DateOnly dateUtc)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT bonus_minutes FROM daily_bonus WHERE user_sid = $sid AND date_utc = $d";
+        cmd.Parameters.AddWithValue("$sid", userSid);
+        cmd.Parameters.AddWithValue("$d", dateUtc.ToString("yyyy-MM-dd"));
+        var result = cmd.ExecuteScalar();
+        return result is null or DBNull ? 0 : Convert.ToInt32(result);
+    }
+
+    public int AddBonusMinutes(string userSid, DateOnly dateUtc, int addMinutes)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO daily_bonus (user_sid, date_utc, bonus_minutes, updated_at_utc)
+            VALUES ($sid, $d, $m, $t)
+            ON CONFLICT(user_sid, date_utc) DO UPDATE SET
+                bonus_minutes = bonus_minutes + excluded.bonus_minutes,
+                updated_at_utc = excluded.updated_at_utc
+            RETURNING bonus_minutes;";
+        cmd.Parameters.AddWithValue("$sid", userSid);
+        cmd.Parameters.AddWithValue("$d", dateUtc.ToString("yyyy-MM-dd"));
+        cmd.Parameters.AddWithValue("$m", addMinutes);
+        cmd.Parameters.AddWithValue("$t", DateTime.UtcNow.ToString("O"));
+        var result = cmd.ExecuteScalar();
+        return result is null or DBNull ? addMinutes : Convert.ToInt32(result);
     }
 
     public void Dispose() => SqliteConnection.ClearAllPools();
