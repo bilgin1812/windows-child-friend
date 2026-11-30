@@ -14,6 +14,7 @@ public static class IpcMessageTypes
     public const string UpsertAppCategory = "UpsertAppCategory";
     public const string GetConfig = "GetConfig";
     public const string AddChild = "AddChild";
+    public const string DeleteChild = "DeleteChild";
     public const string ForcePause = "ForcePause";
 
     // Client (ParentConfig) -> Service : état & historique
@@ -72,6 +73,7 @@ public static class IpcMessageCategory
         IpcMessageTypes.DeleteRule,
         IpcMessageTypes.UpsertAppCategory,
         IpcMessageTypes.AddChild,
+        IpcMessageTypes.DeleteChild,
         IpcMessageTypes.GetConfig,
         IpcMessageTypes.GetSummary,
         IpcMessageTypes.GetActiveSessions,

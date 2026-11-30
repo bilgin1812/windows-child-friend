@@ -20,6 +20,11 @@ public sealed class TimeKeeperWorker : BackgroundService
     private readonly HomeworkModeRegistry _homework;
 
     private readonly Dictionary<(string sid, DateOnly day), PolicyPhase> _lastPhase = new();
+    // Plan Partie B: pour l'action FunMessage, on ne déclenche le cycle de N
+    // affichages qu'UNE fois par (enfant, jour local). Sans ça, l'enforce
+    // retomberait en file dès que les N shows sont consommés et que le budget
+    // reste dépassé, ce qui relancerait indéfiniment la nagging.
+    private readonly HashSet<(string sid, DateOnly day)> _funCycleTriggered = new();
 
     public TimeKeeperWorker(
         ILogger<TimeKeeperWorker> logger,
@@ -80,6 +85,10 @@ public sealed class TimeKeeperWorker : BackgroundService
     {
         // Issue #6: jour budgétaire en heure locale.
         var today = _clock.TodayLocal();
+        // Plan Partie B: borne la mémoire de _funCycleTriggered — on retire les
+        // entrées des jours précédents. Sans ça, le set grossirait indéfiniment
+        // sur un service qui tourne plusieurs semaines.
+        _funCycleTriggered.RemoveWhere(k => k.day != today);
         foreach (var session in _sessions.OnlineSessions.ToList())
         {
             // Mode devoirs : budget evalue mais aucune action emise.
@@ -112,7 +121,20 @@ public sealed class TimeKeeperWorker : BackgroundService
                 // enforce est en file. ActionQueue dédoublonne via (session, type)
                 // et re-livre après RedeliveryTimeout si pas d'ACK positif.
                 var type = EndActionTypeMap(rule.EndAction);
-                if (!_actions.HasUnacknowledgedEnforce(session.SessionId, type))
+                if (type == EndActionType.FunMessage)
+                {
+                    // Plan Partie B: un seul cycle de N affichages par (enfant, jour),
+                    // peu importe que le budget reste dépassé après.
+                    if (!_funCycleTriggered.Contains(key))
+                    {
+                        _actions.EnqueueFunMessage(session.SessionId, session.UserSid,
+                            "daily limit reached", rule.FunMessageRepeats);
+                        _funCycleTriggered.Add(key);
+                        _logger.LogInformation("FunMessage scheduled {N} shows for session {Sid} ({User})",
+                            rule.FunMessageRepeats, session.SessionId, session.UserSid);
+                    }
+                }
+                else if (!_actions.HasUnacknowledgedEnforce(session.SessionId, type))
                 {
                     var grace = type == EndActionType.CloseApps ? 10 : 0;
                     _actions.Enqueue(session.SessionId, session.UserSid, type, grace, "daily limit reached");

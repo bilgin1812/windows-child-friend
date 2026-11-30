@@ -78,6 +78,20 @@ public sealed class SqliteStore : IDisposable
             BackupBeforeMigration(4);
             ApplyV4();
             StampVersion(4);
+            current = 4;
+        }
+        if (current < 5)
+        {
+            BackupBeforeMigration(5);
+            ApplyV5();
+            StampVersion(5);
+            current = 5;
+        }
+        if (current < 6)
+        {
+            BackupBeforeMigration(6);
+            ApplyV6();
+            StampVersion(6);
         }
     }
 
@@ -253,6 +267,38 @@ public sealed class SqliteStore : IDisposable
         tx.Commit();
     }
 
+    private void ApplyV5()
+    {
+        // Plan Partie B: nombre d'affichages pour l'action FunMessage, par règle.
+        // Défaut 1 = comportement one-shot historique.
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "ALTER TABLE rule ADD COLUMN fun_message_repeats INTEGER NOT NULL DEFAULT 1;";
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    private void ApplyV6()
+    {
+        // Plan Partie C: typage d'app (Game/Browser/Other/NotCounted). La colonne
+        // legacy counted reste en place pour compat lecture, mais le type est la
+        // source de vérité désormais. Les exclusions existantes (counted=0) sont
+        // migrées en NotCounted; tout le reste tombe en Other (visible, hors budget).
+        // Le parent devra ensuite marquer explicitement Game/Browser pour recommencer
+        // à compter — c'est volontaire (Partie C change le défaut de "compté" à "non compté").
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            ALTER TABLE app_category ADD COLUMN app_type INTEGER NOT NULL DEFAULT 3;
+            UPDATE app_category SET app_type = 0 WHERE counted = 0;";
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
     // --- PIN rate limiter state (persist, issue #4) ---
 
     public (int FailedAttempts, DateTimeOffset? LockoutUntilUtc) GetPinLimiterState()
@@ -341,6 +387,32 @@ public sealed class SqliteStore : IDisposable
         return list;
     }
 
+    // Plan Partie A: supprime l'enfant du suivi — child + cascade sur rule/
+    // rule_daily_limit/rule_time_slot — et nettoie les tables sans FK
+    // (foreground_event, app_category, daily_bonus, daily_budget). Le compte
+    // Windows local n'est PAS touché.
+    public void DeleteChild(string userSid)
+    {
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        foreach (var sql in new[]
+                 {
+                     "DELETE FROM foreground_event WHERE user_sid = $sid",
+                     "DELETE FROM app_category WHERE user_sid = $sid",
+                     "DELETE FROM daily_bonus WHERE user_sid = $sid",
+                     "DELETE FROM daily_budget WHERE user_sid = $sid",
+                     "DELETE FROM child WHERE user_sid = $sid",
+                 })
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("$sid", userSid);
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
     // --- Rules (V2 model) ---
 
     public string UpsertRule(Rule rule)
@@ -358,18 +430,20 @@ public sealed class SqliteStore : IDisposable
             cmd.Transaction = tx;
             cmd.CommandText = @"
                 INSERT INTO rule (rule_id, user_sid, name, daily_limit_minutes, session_limit_minutes,
-                                  warning_threshold_seconds, days_mask, end_action)
-                VALUES ($id, $sid, $name, 0, 0, $warn, '0000000', $act)
+                                  warning_threshold_seconds, days_mask, end_action, fun_message_repeats)
+                VALUES ($id, $sid, $name, 0, 0, $warn, '0000000', $act, $reps)
                 ON CONFLICT(rule_id) DO UPDATE SET
                     user_sid = excluded.user_sid,
                     name = excluded.name,
                     warning_threshold_seconds = excluded.warning_threshold_seconds,
-                    end_action = excluded.end_action;";
+                    end_action = excluded.end_action,
+                    fun_message_repeats = excluded.fun_message_repeats;";
             cmd.Parameters.AddWithValue("$id", id);
             cmd.Parameters.AddWithValue("$sid", rule.UserSid);
             cmd.Parameters.AddWithValue("$name", rule.Name);
             cmd.Parameters.AddWithValue("$warn", rule.WarningThresholdSeconds);
             cmd.Parameters.AddWithValue("$act", rule.EndAction.ToString());
+            cmd.Parameters.AddWithValue("$reps", Math.Clamp(rule.FunMessageRepeats, 1, 20));
             cmd.ExecuteNonQuery();
         }
 
@@ -433,15 +507,16 @@ public sealed class SqliteStore : IDisposable
     public IReadOnlyList<Rule> ListRules()
     {
         using var conn = Open();
-        var rules = new List<(string Id, string UserSid, string Name, int WarnSec, EndAction Act)>();
+        var rules = new List<(string Id, string UserSid, string Name, int WarnSec, EndAction Act, int Reps)>();
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = @"SELECT rule_id, user_sid, name, warning_threshold_seconds, end_action FROM rule";
+            cmd.CommandText = @"SELECT rule_id, user_sid, name, warning_threshold_seconds, end_action, fun_message_repeats FROM rule";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
                 rules.Add((r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt32(3),
-                    Enum.TryParse<EndAction>(r.GetString(4), out var act) ? act : EndAction.CloseApps));
+                    Enum.TryParse<EndAction>(r.GetString(4), out var act) ? act : EndAction.CloseApps,
+                    r.GetInt32(5)));
             }
         }
 
@@ -473,11 +548,11 @@ public sealed class SqliteStore : IDisposable
         }
 
         var result = new List<Rule>();
-        foreach (var (id, userSid, name, warnSec, act) in rules)
+        foreach (var (id, userSid, name, warnSec, act, reps) in rules)
         {
             var limits = limitsByRule.TryGetValue(id, out var la) ? la : new int[7];
             var slots = slotsByRule.TryGetValue(id, out var ls) ? ls : new List<TimeSlot>();
-            result.Add(new Rule(id, userSid, name, warnSec, limits, slots, act));
+            result.Add(new Rule(id, userSid, name, warnSec, limits, slots, act, Math.Max(1, reps)));
         }
         return result;
     }
@@ -490,12 +565,18 @@ public sealed class SqliteStore : IDisposable
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"INSERT INTO app_category (user_sid, executable_name, counted)
-                            VALUES ($sid, $exe, $c)
-                            ON CONFLICT(user_sid, executable_name) DO UPDATE SET counted = excluded.counted";
+        // app_type est la source de vérité; counted legacy est dérivé pour compat
+        // lecture ancienne (counted != 0 ssi type dans {Game, Browser, Other}).
+        var legacyCounted = cat.Type != AppTypeKind.NotCounted ? 1 : 0;
+        cmd.CommandText = @"INSERT INTO app_category (user_sid, executable_name, counted, app_type)
+                            VALUES ($sid, $exe, $c, $t)
+                            ON CONFLICT(user_sid, executable_name) DO UPDATE SET
+                                counted = excluded.counted,
+                                app_type = excluded.app_type";
         cmd.Parameters.AddWithValue("$sid", cat.UserSid);
         cmd.Parameters.AddWithValue("$exe", cat.ExecutableName);
-        cmd.Parameters.AddWithValue("$c", cat.Counted ? 1 : 0);
+        cmd.Parameters.AddWithValue("$c", legacyCounted);
+        cmd.Parameters.AddWithValue("$t", (int)cat.Type);
         cmd.ExecuteNonQuery();
     }
 
@@ -503,13 +584,34 @@ public sealed class SqliteStore : IDisposable
     {
         using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT user_sid, executable_name, counted FROM app_category";
+        cmd.CommandText = "SELECT user_sid, executable_name, app_type FROM app_category";
         using var r = cmd.ExecuteReader();
         var list = new List<AppCategory>();
         while (r.Read())
         {
-            list.Add(new AppCategory(r.GetString(0), r.GetString(1), r.GetInt32(2) != 0));
+            var typeInt = r.GetInt32(2);
+            var type = Enum.IsDefined(typeof(AppTypeKind), typeInt)
+                ? (AppTypeKind)typeInt
+                : AppTypeKind.Other;
+            list.Add(new AppCategory(r.GetString(0), r.GetString(1), type));
         }
+        return list;
+    }
+
+    // Plan Partie C: toutes les apps vues dans foreground_event sur les N derniers
+    // jours. Permet à l'onglet Applications d'afficher les exes non encore
+    // catégorisés pour que le parent les classe.
+    public IReadOnlyList<(string UserSid, string ExecutableName)> ListObservedApps(DateTime sinceUtc)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT DISTINCT user_sid, executable_name FROM foreground_event
+                            WHERE started_at_utc >= $since
+                            ORDER BY user_sid, executable_name";
+        cmd.Parameters.AddWithValue("$since", sinceUtc.ToString("O"));
+        using var r = cmd.ExecuteReader();
+        var list = new List<(string, string)>();
+        while (r.Read()) list.Add((r.GetString(0), r.GetString(1)));
         return list;
     }
 

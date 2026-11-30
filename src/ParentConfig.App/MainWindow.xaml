@@ -63,9 +63,10 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" Margin="0,12,0,8"
-                               Text="Pour chaque enfant, décoche les applications qui ne doivent pas compter dans sa limite (ex. outils de devoirs)."
+                               Text="Classe chaque app par enfant. Seuls « Jeu » et « Navigateur » comptent dans la limite d'écran. « Autre » et « Non comptée » sont hors budget (outils de devoirs, lecteurs, etc.). Une app non classée n'est pas comptée."
                                Foreground="#5f6368" FontSize="12" TextWrapping="Wrap" />
-                    <ListBox Grid.Row="1" x:Name="AppsList" BorderThickness="0" Background="Transparent">
+                    <ListBox Grid.Row="1" x:Name="AppsList" BorderThickness="0" Background="Transparent"
+                             HorizontalContentAlignment="Stretch">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Border Background="White" CornerRadius="8" Margin="0,4" Padding="12,10">
@@ -78,11 +79,15 @@
                                             <TextBlock Text="{Binding ExecutableName}" FontWeight="SemiBold" FontSize="14" />
                                             <TextBlock Text="{Binding UserSid}" Foreground="#9aa0a6" FontSize="11" />
                                         </StackPanel>
-                                        <CheckBox Grid.Column="1" Content="Comptée dans la limite"
-                                                  IsChecked="{Binding Counted, Mode=TwoWay}"
-                                                  Checked="OnCategoryChanged"
-                                                  Unchecked="OnCategoryChanged"
-                                                  Tag="{Binding}" />
+                                        <ComboBox Grid.Column="1" Width="160"
+                                                  SelectedIndex="{Binding TypeIndex, Mode=TwoWay}"
+                                                  Tag="{Binding}"
+                                                  SelectionChanged="OnCategoryChanged">
+                                            <ComboBoxItem Content="Non comptée" />
+                                            <ComboBoxItem Content="Jeu" />
+                                            <ComboBoxItem Content="Navigateur" />
+                                            <ComboBoxItem Content="Autre (hors budget)" />
+                                        </ComboBox>
                                     </Grid>
                                 </Border>
                             </DataTemplate>

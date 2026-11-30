@@ -15,6 +15,11 @@ public sealed record TimeSlot(int StartHour, int EndHour, int MaxMinutes)
     public bool IsValid() => StartHour >= 0 && EndHour <= 24 && StartHour < EndHour && MaxMinutes > 0;
 }
 
+// Type d'app pour la catégorisation. Seuls Game et Browser sont comptés dans
+// le budget; Other est vu par le parent mais exclu. NotCounted est l'exclusion
+// explicite (équivalente à Other pour la logique de comptage).
+public enum AppTypeKind { NotCounted = 0, Game = 1, Browser = 2, Other = 3 }
+
 public sealed record Rule(
     string RuleId,
     string UserSid,
@@ -22,7 +27,8 @@ public sealed record Rule(
     int WarningThresholdSeconds,
     IReadOnlyList<int> DailyLimitsPerDay,
     IReadOnlyList<TimeSlot> TimeSlots,
-    EndAction EndAction)
+    EndAction EndAction,
+    int FunMessageRepeats = 1)
 {
     public int DailyLimitForToday(DateTimeOffset localNow)
     {
@@ -43,7 +49,12 @@ public sealed record Rule(
     }
 }
 
-public sealed record AppCategory(string UserSid, string ExecutableName, bool Counted);
+public sealed record AppCategory(string UserSid, string ExecutableName, AppTypeKind Type)
+{
+    // Vrai ssi l'app est comptée dans le budget. Game et Browser sont les seules
+    // catégories comptées — Other et NotCounted sont exclues.
+    public bool Counts => Type == AppTypeKind.Game || Type == AppTypeKind.Browser;
+}
 
 public sealed record ForegroundSample(
     string UserSid,

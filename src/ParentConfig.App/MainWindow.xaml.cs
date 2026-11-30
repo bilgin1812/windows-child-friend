@@ -424,10 +424,19 @@ public partial class MainWindow : Window
         });
         foreach (var row in child.Apps.Take(8))
         {
+            var isCounted = row.Type == AppTypeKind.Game || row.Type == AppTypeKind.Browser;
+            var typeLabel = row.Type switch
+            {
+                AppTypeKind.Game => "Jeu",
+                AppTypeKind.Browser => "Navigateur",
+                AppTypeKind.Other => "Autre",
+                _ => "non classée",
+            };
             apps.Children.Add(new TextBlock
             {
-                Text = $"• {row.ExecutableName} — {row.MinutesConsumed} min" + (row.Counted ? "" : " (non comptée)"),
-                FontSize = 12, Foreground = row.Counted ? Brushes.Black : Brushes.Gray,
+                Text = $"• {row.ExecutableName} — {row.MinutesConsumed} min [{typeLabel}]",
+                FontSize = 12,
+                Foreground = isCounted ? Brushes.Black : Brushes.Gray,
                 Margin = new Thickness(0, 2, 0, 2),
             });
         }
@@ -452,15 +461,30 @@ public partial class MainWindow : Window
     {
         AppsList.Items.Clear();
         if (_config is null) return;
+        var observed = _config.ObservedApps ?? new List<ObservedAppRecord>();
         foreach (var child in _config.Children)
         {
-            foreach (var cat in _config.AppCategories.Where(c => c.UserSid == child.UserSid))
+            // Union des apps déjà catégorisées + celles vues dans foreground_event
+            // (7 derniers jours). Un exe sans catégorie apparaît en NotCounted —
+            // le parent n'a qu'à ouvrir le combo pour le classer.
+            var categorized = _config.AppCategories
+                .Where(c => string.Equals(c.UserSid, child.UserSid, StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(c => c.ExecutableName, c => c.Type, StringComparer.OrdinalIgnoreCase);
+
+            var observedForChild = observed
+                .Where(o => string.Equals(o.UserSid, child.UserSid, StringComparison.OrdinalIgnoreCase))
+                .Select(o => o.ExecutableName);
+
+            foreach (var exe in categorized.Keys.Concat(observedForChild)
+                         .Distinct(StringComparer.OrdinalIgnoreCase)
+                         .OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
             {
+                var type = categorized.TryGetValue(exe, out var t) ? t : AppTypeKind.NotCounted;
                 AppsList.Items.Add(new AppCategoryViewModel
                 {
                     UserSid = child.DisplayName,
-                    ExecutableName = cat.ExecutableName,
-                    Counted = cat.Counted,
+                    ExecutableName = exe,
+                    Type = type,
                     OriginalUserSid = child.UserSid,
                 });
             }
@@ -469,13 +493,22 @@ public partial class MainWindow : Window
 
     private async void OnCategoryChanged(object sender, RoutedEventArgs e)
     {
-        if (sender is not CheckBox { Tag: AppCategoryViewModel vm }) return;
+        // Partie C: le combo lie SelectedIndex à TypeIndex du view-model, qui mappe
+        // 1:1 sur l'enum (0=NotCounted, 1=Game, 2=Browser, 3=Other).
+        if (sender is not ComboBox { Tag: AppCategoryViewModel vm }) return;
         try
         {
+            var typeLabel = vm.Type switch
+            {
+                AppTypeKind.Game => "jeu",
+                AppTypeKind.Browser => "navigateur",
+                AppTypeKind.Other => "autre (hors budget)",
+                _ => "non comptée",
+            };
             StatusText.Text = $"Mise à jour de {vm.ExecutableName}…";
             await _ipc.SendAsync(IpcMessageTypes.UpsertAppCategory,
-                new UpsertAppCategoryPayload(new AppCategoryRecord(vm.OriginalUserSid, vm.ExecutableName, vm.Counted)));
-            StatusText.Text = $"« {vm.ExecutableName} » {(vm.Counted ? "compte" : "ne compte plus")} pour {vm.UserSid}.";
+                new UpsertAppCategoryPayload(new AppCategoryRecord(vm.OriginalUserSid, vm.ExecutableName, vm.Type)));
+            StatusText.Text = $"« {vm.ExecutableName} » classée {typeLabel} pour {vm.UserSid}.";
         }
         catch (Exception ex)
         {
@@ -525,23 +558,104 @@ public partial class MainWindow : Window
     {
         var editor = new RuleEditor(_ipc, child, rule);
         editor.Saved += async (_, _) => { await LoadConfigAsync(); await RefreshAsync(); };
+
+        var stack = new StackPanel();
+        // Bouton Supprimer en haut à droite de la carte (Partie A).
+        var header = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 4) };
+        var deleteBtn = new Button
+        {
+            Content = "🗑 Supprimer l'enfant",
+            Padding = new Thickness(10, 6, 10, 6),
+            Background = new SolidColorBrush(Color.FromRgb(0xfd, 0xec, 0xee)),
+            Foreground = new SolidColorBrush(Color.FromRgb(0xd1, 0x34, 0x38)),
+            BorderThickness = new Thickness(0),
+            FontSize = 12,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "Supprime cet enfant du suivi. Le compte Windows n'est pas touché.",
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        deleteBtn.Click += async (_, _) => await OnDeleteChildAsync(child);
+        DockPanel.SetDock(deleteBtn, Dock.Right);
+        header.Children.Add(deleteBtn);
+        // Spacer pour aligner avec l'en-tête du RuleEditor sans dédoubler le nom.
+        header.Children.Add(new TextBlock());
+        stack.Children.Add(header);
+        stack.Children.Add(editor);
+
         return new Border
         {
             Background = Brushes.White,
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(16),
             Margin = new Thickness(0, 0, 0, 12),
-            Child = editor,
+            Child = stack,
         };
+    }
+
+    private async Task OnDeleteChildAsync(ChildRecord child)
+    {
+        var confirm = MessageBox.Show(
+            this,
+            $"Supprimer définitivement {child.DisplayName} du suivi ?\n\n" +
+            "Toutes les règles, l'historique, les catégories d'apps et les bonus sont effacés.\n" +
+            "Le compte Windows local n'est PAS touché.",
+            "Supprimer un enfant",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Warning,
+            MessageBoxResult.Cancel);
+        if (confirm != MessageBoxResult.OK) return;
+        try
+        {
+            StatusText.Text = $"Suppression de {child.DisplayName}…";
+            var resp = await _ipc.SendAsync(
+                IpcMessageTypes.DeleteChild,
+                new DeleteChildPayload(child.UserSid));
+            if (!resp.Ok)
+            {
+                StatusText.Text = $"Erreur : {resp.Message}";
+                return;
+            }
+            StatusText.Text = $"{child.DisplayName} supprimé du suivi.";
+            await LoadConfigAsync();
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Erreur suppression : {ex.Message}";
+        }
     }
 
     private sealed class AppCategoryViewModel : INotifyPropertyChanged
     {
-        private bool _counted;
+        private AppTypeKind _type;
         public string UserSid { get; set; } = string.Empty;
         public string OriginalUserSid { get; set; } = string.Empty;
         public string ExecutableName { get; set; } = string.Empty;
-        public bool Counted { get => _counted; set { _counted = value; OnPropertyChanged(); } }
+        public AppTypeKind Type
+        {
+            get => _type;
+            set
+            {
+                if (_type == value) return;
+                _type = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(TypeIndex));
+            }
+        }
+        // Le ComboBox XAML lie SelectedIndex à TypeIndex. L'ordre des items dans
+        // le XAML respecte l'ordre numérique de AppTypeKind.
+        public int TypeIndex
+        {
+            get => (int)_type;
+            set
+            {
+                var clamped = Math.Clamp(value, 0, 3);
+                if ((int)_type == clamped) return;
+                _type = (AppTypeKind)clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(Type));
+            }
+        }
 
         public event PropertyChangedEventHandler? PropertyChanged;
         private void OnPropertyChanged([CallerMemberName] string? name = null)

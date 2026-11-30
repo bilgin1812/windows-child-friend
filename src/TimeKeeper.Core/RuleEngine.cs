@@ -67,6 +67,9 @@ public sealed class RuleEngine
         return new RuleVerdict(phase, (int)daySeconds, remaining, (int)slotSeconds, dailyLimit, slotLimit, slot);
     }
 
+    // Règle de comptage: seul Game ou Browser compte vers le budget.
+    // Non catégorisé = NotCounted par défaut (pas d'effet sur le budget tant
+    // que le parent n'a pas classé l'exe explicitement). Cf. plan Partie C.
     public static IEnumerable<ForegroundSample> FilterCounted(
         IEnumerable<ForegroundSample> samples,
         IEnumerable<AppCategory> categories,
@@ -74,13 +77,13 @@ public sealed class RuleEngine
     {
         var lookup = categories
             .Where(c => string.Equals(c.UserSid, userSid, StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(c => c.ExecutableName, c => c.Counted, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(c => c.ExecutableName, c => c.Type, StringComparer.OrdinalIgnoreCase);
 
         foreach (var sample in samples)
         {
             if (!string.Equals(sample.UserSid, userSid, StringComparison.OrdinalIgnoreCase)) continue;
-            var counted = !lookup.TryGetValue(sample.ExecutableName, out var flag) || flag;
-            if (counted) yield return sample;
+            if (!lookup.TryGetValue(sample.ExecutableName, out var type)) continue;
+            if (type == AppTypeKind.Game || type == AppTypeKind.Browser) yield return sample;
         }
     }
 

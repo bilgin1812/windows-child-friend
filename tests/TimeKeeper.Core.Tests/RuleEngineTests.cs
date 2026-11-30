@@ -34,26 +34,49 @@ public sealed class RuleEngineTests
             act);
     }
 
+    // Partie C: Browser/Game comptent, Other/NotCounted sortent du budget,
+    // non catégorisé = exclu (défaut sécurisé).
+    private static AppCategory Browser(string exe) => new("sid", exe, AppTypeKind.Browser);
+    private static AppCategory Game(string exe) => new("sid", exe, AppTypeKind.Game);
+    private static AppCategory NotCounted(string exe) => new("sid", exe, AppTypeKind.NotCounted);
+    private static AppCategory Other(string exe) => new("sid", exe, AppTypeKind.Other);
+
     [Fact]
-    public void FilterCounted_ExcludesUncountedApps()
+    public void FilterCounted_ExcludesNotCountedAndOther()
     {
         var samples = new[]
         {
             new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 600),
-            new ForegroundSample("sid", "word.exe",  _clock.UtcNow, 900),
+            new ForegroundSample("sid", "word.exe",   _clock.UtcNow, 900),
+            new ForegroundSample("sid", "vscode.exe", _clock.UtcNow, 300),
         };
-        var categories = new[] { new AppCategory("sid", "word.exe", Counted: false) };
+        var categories = new[] { Browser("chrome.exe"), NotCounted("word.exe"), Other("vscode.exe") };
         var counted = RuleEngine.FilterCounted(samples, categories, "sid").ToList();
         Assert.Single(counted);
         Assert.Equal("chrome.exe", counted[0].ExecutableName);
     }
 
     [Fact]
-    public void FilterCounted_UnknownAppIsCountedByDefault()
+    public void FilterCounted_UnknownAppIsExcludedByDefault()
     {
+        // Partie C: défaut sécurisé — un exe jamais classé par le parent
+        // n'est pas comptabilisé (évite notepad.exe, vscode.exe, etc.).
         var samples = new[] { new ForegroundSample("sid", "newgame.exe", _clock.UtcNow, 120) };
         var counted = RuleEngine.FilterCounted(samples, Array.Empty<AppCategory>(), "sid").ToList();
-        Assert.Single(counted);
+        Assert.Empty(counted);
+    }
+
+    [Fact]
+    public void FilterCounted_IncludesGameAndBrowser()
+    {
+        var samples = new[]
+        {
+            new ForegroundSample("sid", "fortnite.exe", _clock.UtcNow, 600),
+            new ForegroundSample("sid", "edge.exe",     _clock.UtcNow, 300),
+        };
+        var categories = new[] { Game("fortnite.exe"), Browser("edge.exe") };
+        var counted = RuleEngine.FilterCounted(samples, categories, "sid").ToList();
+        Assert.Equal(2, counted.Count);
     }
 
     [Fact]
@@ -61,7 +84,7 @@ public sealed class RuleEngineTests
     {
         var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 600) };
         var rule = MakeRule();
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
+        var v = _sut.Evaluate(samples, new[] { Browser("chrome.exe") }, rule);
         Assert.Equal(PolicyPhase.WithinBudget, v.Phase);
         Assert.Equal(600, v.DayConsumedSeconds);
     }
@@ -71,7 +94,7 @@ public sealed class RuleEngineTests
     {
         var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 3700) };
         var rule = MakeRule();
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
+        var v = _sut.Evaluate(samples, new[] { Browser("chrome.exe") }, rule);
         Assert.Equal(PolicyPhase.Enforce, v.Phase);
     }
 
@@ -81,7 +104,7 @@ public sealed class RuleEngineTests
         // Issue #9: lundi=0 veut dire "aucun écran lundi", pas "illimité".
         var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 0) };
         var rule = MakeRule(dailyLimitsPerDay: new[] { 60, 0, 60, 60, 60, 60, 60 });
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
+        var v = _sut.Evaluate(samples, new[] { Browser("chrome.exe") }, rule);
         Assert.Equal(PolicyPhase.Enforce, v.Phase);
     }
 
@@ -90,7 +113,7 @@ public sealed class RuleEngineTests
     {
         var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 9999) };
         var rule = MakeRule(dailyLimitsPerDay: new[] { 60, PolicyEvaluator.Unlimited, 60, 60, 60, 60, 60 });
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule);
+        var v = _sut.Evaluate(samples, new[] { Browser("chrome.exe") }, rule);
         Assert.Equal(PolicyPhase.WithinBudget, v.Phase);
     }
 
@@ -114,13 +137,14 @@ public sealed class RuleEngineTests
     {
         // Jour fermé (0) + bonus 30 min: on peut consommer 30 min, pas plus.
         var rule = MakeRule(dailyLimitsPerDay: new[] { 60, 0, 60, 60, 60, 60, 60 });
+        var cats = new[] { Browser("chrome.exe") };
         var samples = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 10 * 60) };
-        var v = _sut.Evaluate(samples, Array.Empty<AppCategory>(), rule, bonusMinutesForToday: 30);
+        var v = _sut.Evaluate(samples, cats, rule, bonusMinutesForToday: 30);
         Assert.Equal(PolicyPhase.WithinBudget, v.Phase);
         Assert.Equal(30, v.DailyLimitMinutes);
 
         var over = new[] { new ForegroundSample("sid", "chrome.exe", _clock.UtcNow, 35 * 60) };
-        var v2 = _sut.Evaluate(over, Array.Empty<AppCategory>(), rule, bonusMinutesForToday: 30);
+        var v2 = _sut.Evaluate(over, cats, rule, bonusMinutesForToday: 30);
         Assert.Equal(PolicyPhase.Enforce, v2.Phase);
     }
 

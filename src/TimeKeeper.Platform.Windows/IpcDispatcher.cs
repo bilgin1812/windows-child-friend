@@ -63,6 +63,7 @@ public sealed class IpcDispatcher
                 IpcMessageTypes.DeleteRule => Task.FromResult(HandleDeleteRule(payload)),
                 IpcMessageTypes.UpsertAppCategory => Task.FromResult(HandleUpsertAppCategory(payload)),
                 IpcMessageTypes.AddChild => Task.FromResult(HandleAddChild(payload)),
+                IpcMessageTypes.DeleteChild => Task.FromResult(HandleDeleteChild(payload)),
                 IpcMessageTypes.GetConfig => Task.FromResult(HandleGetConfig()),
                 IpcMessageTypes.GetSummary => Task.FromResult(HandleGetSummary(payload)),
                 IpcMessageTypes.GetActiveSessions => Task.FromResult(HandleGetActiveSessions()),
@@ -203,7 +204,8 @@ public sealed class IpcDispatcher
             r.WarningThresholdSeconds,
             dailyLimits.ToList(),
             slots,
-            Enum.TryParse<EndAction>(r.EndAction.ToString(), out var act) ? act : EndAction.CloseApps);
+            Enum.TryParse<EndAction>(r.EndAction.ToString(), out var act) ? act : EndAction.CloseApps,
+            Math.Clamp(r.FunMessageRepeats, 1, 20));
         var ruleId = _store.UpsertRule(rule);
         return Ok(new { RuleId = ruleId });
     }
@@ -218,7 +220,8 @@ public sealed class IpcDispatcher
     private IpcResponse HandleUpsertAppCategory(JsonElement? payload)
     {
         var dto = Deserialize<UpsertAppCategoryPayload>(payload) ?? throw new ArgumentException("payload required");
-        _store.UpsertAppCategory(new AppCategory(dto.Category.UserSid, dto.Category.ExecutableName, dto.Category.Counted));
+        var domainType = (TimeKeeper.Core.AppTypeKind)(int)dto.Category.Type;
+        _store.UpsertAppCategory(new AppCategory(dto.Category.UserSid, dto.Category.ExecutableName, domainType));
         return Ok(null);
     }
 
@@ -233,6 +236,20 @@ public sealed class IpcDispatcher
         return Ok(null);
     }
 
+    // Plan Partie A: supprime du suivi uniquement. Le compte Windows est intact.
+    private IpcResponse HandleDeleteChild(JsonElement? payload)
+    {
+        var dto = Deserialize<DeleteChildPayload>(payload) ?? throw new ArgumentException("payload required");
+        if (string.IsNullOrWhiteSpace(dto.UserSid))
+        {
+            return Err(ResultCode.InternalError, "UserSid est obligatoire.");
+        }
+        _store.DeleteChild(dto.UserSid);
+        _homework.Disable(dto.UserSid);
+        _logger.LogInformation("Child {Sid} removed from tracking", dto.UserSid);
+        return Ok(null);
+    }
+
     private IpcResponse HandleGetConfig()
     {
         var rules = _store.ListRules().Select(r => new RuleRecord(
@@ -240,10 +257,18 @@ public sealed class IpcDispatcher
             r.WarningThresholdSeconds,
             r.DailyLimitsPerDay.ToList(),
             r.TimeSlots.Select(s => new TimeSlotRecord(s.StartHour, s.EndHour, s.MaxMinutes)).ToList(),
-            Enum.TryParse<EndActionType>(r.EndAction.ToString(), out var t) ? t : EndActionType.CloseApps)).ToList();
-        var apps = _store.ListAppCategories().Select(a => new AppCategoryRecord(a.UserSid, a.ExecutableName, a.Counted)).ToList();
+            Enum.TryParse<EndActionType>(r.EndAction.ToString(), out var t) ? t : EndActionType.CloseApps,
+            r.FunMessageRepeats)).ToList();
+        var apps = _store.ListAppCategories().Select(a => new AppCategoryRecord(
+            a.UserSid, a.ExecutableName, (Contracts.AppTypeKind)(int)a.Type)).ToList();
         var kids = _store.ListChildren().Select(c => new ChildRecord(c.Sid, c.Name)).ToList();
-        return Ok(new ConfigResult(rules, apps, kids, _store.GetPinHash() is not null));
+        // Plan Partie C: pré-remplir avec les apps vues dans les 7 derniers jours
+        // pour que le parent puisse les classer même avant qu'une catégorie n'existe.
+        var sevenDaysAgoUtc = _clock.UtcNow.AddDays(-7).UtcDateTime;
+        var observed = _store.ListObservedApps(sevenDaysAgoUtc)
+            .Select(o => new ObservedAppRecord(o.UserSid, o.ExecutableName))
+            .ToList();
+        return Ok(new ConfigResult(rules, apps, kids, _store.GetPinHash() is not null, observed));
     }
 
     private IpcResponse HandleGetAuthState()
@@ -270,10 +295,15 @@ public sealed class IpcDispatcher
                 var limit = rule?.DailyLimitForToday(_clock.NowLocal()) ?? 0;
                 var appRows = samples
                     .GroupBy(s => s.ExecutableName)
-                    .Select(g => new SummaryAppRow(
-                        g.Key,
-                        (int)(g.Sum(s => (long)s.DurationSeconds) / 60),
-                        categories.FirstOrDefault(cat => cat.UserSid == c.Sid && cat.ExecutableName == g.Key)?.Counted ?? true))
+                    .Select(g =>
+                    {
+                        var cat = categories.FirstOrDefault(x => x.UserSid == c.Sid && x.ExecutableName == g.Key);
+                        var type = cat is null ? Contracts.AppTypeKind.NotCounted : (Contracts.AppTypeKind)(int)cat.Type;
+                        return new SummaryAppRow(
+                            g.Key,
+                            (int)(g.Sum(s => (long)s.DurationSeconds) / 60),
+                            type);
+                    })
                     .OrderByDescending(a => a.MinutesConsumed)
                     .ToList();
                 return new SummaryChild(c.Sid, c.Name, (int)(totalSec / 60), limit, appRows);

@@ -18,6 +18,7 @@ public sealed record AuthStateResult(bool PinConfigured);
 
 // --- ParentConfig -> Service : enfants ---
 public sealed record AddChildPayload(string UserSid, string DisplayName);
+public sealed record DeleteChildPayload(string UserSid);
 
 // --- ParentConfig -> Service : règles ---
 // DailyLimitsPerDay : 7 entrees, index 0 = Dimanche ... 6 = Samedi
@@ -30,18 +31,28 @@ public sealed record RuleRecord(
     int WarningThresholdSeconds,
     IReadOnlyList<int> DailyLimitsPerDay,
     IReadOnlyList<TimeSlotRecord> TimeSlots,
-    EndActionType EndAction);
+    EndActionType EndAction,
+    // Nombre total d'affichages du message rigolo (1..N). Ignoré pour les autres
+    // actions. Délais fixes: 10 s affichage, +5 min pour le 2e, +3 min pour chaque
+    // suivant. 1 = comportement one-shot (défaut historique).
+    int FunMessageRepeats = 1);
 public sealed record UpsertRulePayload(RuleRecord Rule);
 public sealed record DeleteRulePayload(string RuleId);
 
 // --- ParentConfig -> Service : catégorisation apps ---
-public sealed record AppCategoryRecord(string UserSid, string ExecutableName, bool Counted);
+// Seuls Game et Browser comptent dans le budget. Other = classée mais hors
+// budget (ex. outil éducatif). NotCounted = exclusion explicite.
+public enum AppTypeKind { NotCounted = 0, Game = 1, Browser = 2, Other = 3 }
+public sealed record AppCategoryRecord(string UserSid, string ExecutableName, AppTypeKind Type);
 public sealed record UpsertAppCategoryPayload(AppCategoryRecord Category);
+// App observée dans foreground_event sur les 7 derniers jours (pour pré-remplir
+// l'onglet Applications avec les exes vus même sans catégorie).
+public sealed record ObservedAppRecord(string UserSid, string ExecutableName);
 
 // --- ParentConfig -> Service : queries ---
 public enum SummaryPeriod { Today, Week }
 public sealed record GetSummaryPayload(string? UserSid, SummaryPeriod Period);
-public sealed record SummaryAppRow(string ExecutableName, int MinutesConsumed, bool Counted);
+public sealed record SummaryAppRow(string ExecutableName, int MinutesConsumed, AppTypeKind Type);
 public sealed record SummaryChild(string UserSid, string DisplayName, int MinutesConsumed, int MinutesLimit, IReadOnlyList<SummaryAppRow> Apps);
 public sealed record SummaryResult(DateTime GeneratedAtUtc, IReadOnlyList<SummaryChild> Children);
 
@@ -71,7 +82,10 @@ public sealed record ConfigResult(
     IReadOnlyList<RuleRecord> Rules,
     IReadOnlyList<AppCategoryRecord> AppCategories,
     IReadOnlyList<ChildRecord> Children,
-    bool PinConfigured);
+    bool PinConfigured,
+    // Apps vues dans foreground_event sur les 7 derniers jours. Peut contenir
+    // des (sid, exe) non catégorisés — ParentConfig les affiche en NotCounted.
+    IReadOnlyList<ObservedAppRecord>? ObservedApps = null);
 public sealed record ChildRecord(string UserSid, string DisplayName);
 
 // --- UserAgent -> Service : events ---

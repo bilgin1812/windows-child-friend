@@ -1,12 +1,17 @@
 using System.Windows;
+using System.Windows.Threading;
 
 namespace UserAgent.App;
 
-// Soft enforcement : fenêtre non bloquante, l'enfant peut la fermer avec le
-// bouton ou Alt+F4. Le service re-enverra l'ACTION_ENFORCE tant que le budget
-// est dépassé, donc elle reapparaît naturellement (nagging soft).
+// Soft enforcement : fenêtre non bloquante. Plan Partie B : auto-fermeture
+// après 10 s. Le service planifie les répétitions (2e à +5 min, 3e+ à +3 min
+// du précédent). L'enfant peut toujours fermer plus tôt via le bouton.
 public partial class FunMessageWindow : Window
 {
+    public static readonly TimeSpan AutoCloseAfter = TimeSpan.FromSeconds(10);
+
+    private readonly DispatcherTimer _autoClose;
+
     public FunMessageWindow(string reason)
     {
         InitializeComponent();
@@ -14,7 +19,15 @@ public partial class FunMessageWindow : Window
         {
             ReasonText.Text = reason;
         }
+        _autoClose = new DispatcherTimer { Interval = AutoCloseAfter };
+        _autoClose.Tick += (_, _) => Close();
+        Loaded += (_, _) => _autoClose.Start();
+        Closed += (_, _) => _autoClose.Stop();
     }
 
-    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+    private void OnCloseClick(object sender, RoutedEventArgs e)
+    {
+        _autoClose.Stop();
+        Close();
+    }
 }
